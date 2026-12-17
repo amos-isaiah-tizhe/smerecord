@@ -1,0 +1,83 @@
+'use strict';
+// Launch-blocker checks. The database is faked, so no MongoDB or .env is needed.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+process.env.JWT_SECRET = 'test-secret';
+process.env.NODE_ENV = 'development';
+
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+const Transaction = require('../models/Transaction');
+const Notification = require('../models/Notification');
+
+const me = '64b000000000000000000001';
+const other = '64b000000000000000000002';
+const lean = value => ({ lean: async () => value, sort() { return this; }, limit() { return this; }, select: async () => value });
+
+const rows = Array.from({ length: 250 }, () => ({ type: 'income', amount: 1 }));
+let password = 'old-password';
+User.findById = () => ({
+  lean: async () => ({ _id: me }),
+  select: async () => ({ comparePassword: async p => p === password, set passwordHash(v) { password = v; }, save: async () => {} }),
+});
+Transaction.create = async d => d;
+Transaction.find = () => lean(rows);
+Notification.find = () => lean([{ type: 'broadcast', readBy: [me, other], replies: [{ userId: me, message: 'mine' }, { userId: other, message: 'secret' }] }]);
+
+const app = express();
+app.use(express.json());
+require('../middleware/rateLimits')(app);
+app.use('/api/auth', require('../routes/auth'));
+app.use('/api/transactions', require('../routes/transactions'));
+
+let base, server;
+test.before(() => new Promise(done => { server = app.listen(0, () => { base = `http://127.0.0.1:${server.address().port}`; done(); }); }));
+test.after(() => server.close());
+
+const call = async (method, url, body) => {
+  const res = await fetch(base + url, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + jwt.sign({ id: me }, 'test-secret') },
+    body: body && JSON.stringify(body),
+  });
+  return { status: res.status, ...(await res.json()) };
+};
+
+test('1: saving a transaction reports success', async () => {
+  const r = await call('POST', '/api/transactions', { bookId: me, type: 'income', amount: 5, date: '2026-12-17' });
+  assert.strictEqual(r.status, 201);
+});
+
+test('2: every record is returned, not just the first page', async () => {
+  const r = await call('GET', '/api/transactions/all');
+  assert.strictEqual(r.data.transactions.length, 250);
+});
+
+test('3: the page named in the verification email exists', () => {
+  assert.ok(fs.existsSync(path.join(__dirname, '../../frontend/verify-email.html')));
+});
+
+test('4: profile and notification loads are not throttled as login attempts', async () => {
+  for (let i = 0; i < 40; i++) assert.strictEqual((await call('GET', '/api/auth/notifications')).status, 200);
+});
+
+test('5: other users\u2019 replies are never sent', async () => {
+  const r = await call('GET', '/api/auth/notifications');
+  assert.deepStrictEqual(r.data.notifications[0].replies.map(x => x.message), ['mine']);
+  assert.deepStrictEqual(r.data.notifications[0].readBy, [me]);
+});
+
+test('6: change password works', async () => {
+  const r = await call('PUT', '/api/auth/me/password', { currentPassword: 'old-password', newPassword: 'new-password' });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(password, 'new-password');
+});
+
+test('login attempts are still limited', async () => {
+  let last;
+  for (let i = 0; i < 25; i++) last = await call('POST', '/api/auth/login', {});
+  assert.strictEqual(last.status, 429);
+});

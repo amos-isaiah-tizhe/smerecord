@@ -23,9 +23,7 @@ smerecord/
 ├── README.md
 ├── backend/
 │   ├── app.js                ← Express server entry
-│   ├── package.json
-│   ├── .env.example          ← copy to .env locally
-│   ├── nodemon.json
+├── .env.example              ← copy to .env locally
 │   ├── config/db.js          ← MongoDB connection
 │   ├── models/               ← User, Admin, RecordBook, Transaction,
 │   │                            Category, Notification, ActivityLog,
@@ -91,7 +89,7 @@ git clone <your-repo> smerecord
 cd smerecord
 npm install                              # installs root + backend deps
 
-cp backend/.env.example backend/.env     # then fill in MONGO_URI + secrets
+cp .env.example .env     # then fill in MONGO_URI + secrets
 npm run seed                             # creates first superadmin
 npm run dev                              # → http://localhost:5000
 ```
@@ -125,7 +123,7 @@ issues fixed in this build:
 
 | # | Severity | Issue | Fix |
 | --- | --- | --- | --- |
-| 1 | **Critical** | Real `backend/.env` with live MongoDB Atlas credentials and JWT secrets was shipped inside the source bundle. | Removed; `.gitignore` widened to `**/.env`; only `.env.example` ships. |
+| 1 | **Critical** | Real `.env` with live MongoDB Atlas credentials and JWT secrets was shipped inside the source bundle. | Removed; `.gitignore` widened to `**/.env`; only `.env.example` ships. |
 | 2 | **Critical** | `User` model had no `isSuspended` / `suspendedAt` / `suspendedBy` / `suspendReason` fields, but the admin controller wrote to them. Mongoose strict mode **silently dropped** those writes, so suspending a user did nothing. | Added the four fields (with `isSuspended` indexed) and surfaced them in `toPublicJSON()`. |
 | 3 | **Critical** | Suspended users could still log in and use the API — the auth flow never checked the flag. | Added an `isSuspended` check to both `POST /api/auth/login` and the `protect` middleware (returns `403`). |
 | 4 | **High** | Mobile-only / Termux dev workflow with `browser-sync` on a separate port. Caused a CORS-tied dual-origin setup that broke as soon as `CLIENT_URL` wasn't perfectly aligned. | Removed `browser-sync` from `package-lock.json` and the root scripts. Express now serves the static frontend on the same origin in dev and prod; `frontend/api.js` uses the relative `/api` path. |

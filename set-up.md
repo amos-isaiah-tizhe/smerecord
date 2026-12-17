@@ -91,10 +91,10 @@ Keep this string ready for the next step.
 Copy the example file:
 
 ```bash
-cp backend/.env.example backend/.env
+cp .env.example .env
 ```
 
-Open `backend/.env` in VS Code and fill in:
+Open `.env` in VS Code and fill in:
 
 | Variable | Value |
 | --- | --- |
@@ -112,7 +112,7 @@ node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 
 Run it **twice** — first output for `JWT_SECRET`, second for `ADMIN_JWT_SECRET`.
 
-> ⚠️  `backend/.env` is gitignored. **Never commit it.**
+> ⚠️  `.env` is gitignored. **Never commit it.**
 
 ---
 
@@ -220,7 +220,7 @@ The repo ships a `render.yaml` Blueprint.
 ## 9. Troubleshooting
 
 **`❌ Missing required env variable: MONGO_URI`**
-You haven't created `backend/.env` (or the file is empty). Re-do step 4.
+You haven't created `.env` (or the file is empty). Re-do step 4.
 
 **`MongoServerError: bad auth: Authentication failed`**
 Wrong username or password in `MONGO_URI`. Remember to URL-encode special
@@ -232,7 +232,7 @@ Address** → **Allow Access from Anywhere** (for dev only).
 
 **Browser can't reach `http://localhost:5000`**
 Port 5000 is already in use. Either stop the other process, or set
-`PORT=5050` in `backend/.env` and reload.
+`PORT=5050` in `.env` and reload.
 
 **Admin login returns "Invalid credentials" right after seeding**
 Make sure you're hitting `/admin-login.html`, not the user login. Username

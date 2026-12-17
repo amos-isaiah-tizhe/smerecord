@@ -58,6 +58,7 @@ async function apiRequest(method, path, body = null) {
       }
       return null;
     }
+    if (data) data.status = res.status;
     return data;
   } catch (err) {
     console.error('[API]', method, path, err.message);
@@ -90,11 +91,10 @@ const Auth = {
   async requireAuth() {
     if (!getToken()) { window.location.href = 'auth.html'; return null; }
     const res = await Auth.me();
-    if (!res || !res.success) {
-      removeToken(); removeSession();
-      window.location.href = 'auth.html';
-      return null;
-    }
+    if (!res) return null; // 401: apiRequest has already logged out
+    if (res.status === 403) { Auth.logout(); return null; }
+    // Rate limit, server error or no network: keep the user logged in
+    if (!res.success) return getSession();
     setSession(res.data.user);
     return res.data.user;
   }
@@ -111,6 +111,7 @@ const Books = {
 // ── TRANSACTIONS ──────────────────────────────────────────────────────────────
 const Transactions = {
   list: (p) => api.get('/transactions?' + new URLSearchParams(p || {}).toString()),
+  all: (p) => api.get('/transactions/all?' + new URLSearchParams(p || {}).toString()),
   create: (d) => api.post('/transactions', d),
   update: (id, d) => api.put('/transactions/' + id, d),
   delete: (id) => api.delete('/transactions/' + id),

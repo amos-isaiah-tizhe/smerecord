@@ -2,7 +2,7 @@
  * scripts/seed.js — Database Seeder
  *
  * Creates the very first superadmin account in your MongoDB database.
- * Run it ONCE, right after configuring backend/.env for the first time.
+ * Run it ONCE, right after configuring .env (project root) for the first time.
  *
  * HOW TO RUN (from the project root, in VS Code's integrated terminal):
  *   npm run seed
@@ -15,7 +15,7 @@
  *     Admin Panel → Settings → Admin Account
  */
 
-require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 
 const mongoose = require('mongoose');
 const Admin    = require('../models/Admin');

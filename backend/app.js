@@ -13,6 +13,8 @@ const cluster = require('cluster');
 const os      = require('os');
 
 if (cluster.isPrimary) {
+  require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+
   const cpuCount = os.cpus().length;
   console.log(`\n🔀 Starting ${cpuCount} worker${cpuCount > 1 ? 's' : ''} (${cpuCount} CPU core${cpuCount > 1 ? 's' : ''} available)`);
 
@@ -23,7 +25,18 @@ if (cluster.isPrimary) {
 
   // If a worker crashes for any reason, log it and immediately restart it
   // so the server never goes down due to one bad request
+  const PORT_IN_USE = 98; // exit code a worker uses when the port is taken
+  let stopping = false;
+
   cluster.on('exit', (worker, code, signal) => {
+    if (stopping) return;
+    if (code === PORT_IN_USE) {
+      // Restarting cannot fix this, so print one message and stop
+      stopping = true;
+      const port = parseInt(process.env.PORT, 10) || 5000;
+      console.error(`\n❌ Port ${port} is already in use. Stop the other program using it, or change PORT in .env.`);
+      process.exit(1);
+    }
     console.warn(`⚠️  Worker ${worker.process.pid} exited (${signal || code}). Restarting...`);
     cluster.fork();
   });
@@ -34,7 +47,7 @@ if (cluster.isPrimary) {
 
 } else {
   // ── WORKER PROCESS — runs the actual Express app ──────────────────────────
-  require('dotenv').config({ path: require('path').join(__dirname, '.env') });
+  require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 
 // Fail fast if required env vars are missing
 const required = ['MONGO_URI', 'JWT_SECRET', 'ADMIN_JWT_SECRET'];
@@ -50,7 +63,6 @@ const cors          = require('cors');
 const helmet        = require('helmet');
 const mongoSanitize = require('express-mongo-sanitize');
 const hpp           = require('hpp');
-const rateLimit     = require('express-rate-limit');
 const morgan        = require('morgan');
 const compression   = require('compression');
 const cookieParser  = require('cookie-parser');
@@ -150,21 +162,15 @@ app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 app.use(cookieParser());
 
 // ── RATE LIMITS ───────────────────────────────────────────────────────────────
-const mkLimit = (max, msg) => rateLimit({
-  windowMs: 15 * 60 * 1000, max,
-  standardHeaders: true, legacyHeaders: false,
-  message: { success: false, message: msg },
-});
-
-app.use(mkLimit(300, 'Too many requests. Please slow down.'));
+require('./middleware/rateLimits')(app);
 
 // ── ROUTES ────────────────────────────────────────────────────────────────────
-app.use('/api/auth',         mkLimit(20,  'Too many auth attempts.'),  require('./routes/auth'));
+app.use('/api/auth',         require('./routes/auth'));
 app.use('/api/books',                                                   require('./routes/books'));
 app.use('/api/transactions',                                            require('./routes/transactions'));
 app.use('/api/categories',                                              require('./routes/categories'));
 app.use('/api/reports',                                                 require('./routes/reports'));
-app.use('/api/admin/auth',   mkLimit(10,  'Too many admin attempts.'), require('./routes/adminAuth'));
+app.use('/api/admin/auth',   require('./routes/adminAuth'));
 app.use('/api/admin',                                                   require('./routes/admin'));
 
 // ── HEALTH CHECK ──────────────────────────────────────────────────────────────
@@ -222,6 +228,11 @@ const PORT = parseInt(process.env.PORT, 10) || 5000;
     if (process.env.NODE_ENV !== 'production') {
       console.log(`🌐 API → http://localhost:${PORT}`);
     }
+  });
+
+  server.on('error', err => {
+    if (err.code === 'EADDRINUSE') process.exit(98);
+    throw err;
   });
 
   const stop = sig =>

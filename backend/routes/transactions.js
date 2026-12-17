@@ -7,6 +7,7 @@ const { body } = require('express-validator');
 const router  = express.Router();
 
 const {
+  getAllForUser,
   createTransaction,
   getTransactions,
   getTransaction,
@@ -19,6 +20,9 @@ const { validate } = require('../middleware/validate');
 
 // All transaction routes require login
 router.use(protect);
+
+// Must stay above /:id
+router.get('/all', getAllForUser);
 
 // GET  /api/transactions        — list with filters
 // POST /api/transactions        — create new

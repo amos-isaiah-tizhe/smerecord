@@ -47,7 +47,6 @@ function invalidateCache(userId) {
 
 // Export so transactionController can call it whenever a transaction is
 // created/updated/deleted (book totals change when transactions change)
-module.exports.invalidateBooksCache = invalidateCache;
 
 // GET  /api/books — get all books for logged-in user
 router.get('/', async (req, res) => {
@@ -153,3 +152,5 @@ router.delete('/:id', async (req, res) => {
 });
 
 module.exports = router;
+// Must come after the line above, which replaces module.exports
+module.exports.invalidateBooksCache = invalidateCache;

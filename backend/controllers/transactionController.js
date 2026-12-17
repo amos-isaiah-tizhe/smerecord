@@ -212,7 +212,21 @@ const deleteTransaction = async (req, res) => {
   }
 };
 
+// GET /api/transactions/all?bookId=xxx
+// Every record (no paging), so totals, reports and exports are complete
+const getAllForUser = async (req, res) => {
+  try {
+    const filter = { userId: req.user._id, isDeleted: false };
+    if (req.query.bookId) filter.bookId = req.query.bookId;
+    const transactions = await Transaction.find(filter).sort({ date: -1 }).lean();
+    return successResponse(res, { transactions });
+  } catch (error) {
+    return errorResponse(res, error.message, 500);
+  }
+};
+
 module.exports = {
+  getAllForUser,
   createTransaction,
   getTransactions,
   getTransaction,

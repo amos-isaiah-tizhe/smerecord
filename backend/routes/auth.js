@@ -15,6 +15,17 @@ const {
 const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
+
+// A user only ever receives their own replies and read status
+const forUser = (notif, userId) => {
+  const mine = id => String(id) === String(userId);
+  return {
+    ...notif,
+    replies: (notif.replies || []).filter(r => mine(r.userId)),
+    readBy:  (notif.readBy || []).filter(mine),
+  };
+};
 
 // POST /api/auth/register
 router.post('/register',
@@ -148,7 +159,7 @@ router.get('/notifications', protect, async (req, res) => {
       .limit(50)
       .lean();
 
-    return res.json({ success: true, data: { notifications: notifs } });
+    return res.json({ success: true, data: { notifications: notifs.map(n => forUser(n, req.user._id)) } });
   } catch (e) {
     return res.status(500).json({ success: false, message: 'Failed to fetch notifications' });
   }
@@ -192,7 +203,7 @@ router.post('/notifications/:id/reply',
       }
       await notif.save();
 
-      return res.json({ success: true, data: { replies: notif.replies } });
+      return res.json({ success: true, data: { replies: forUser(notif.toObject(), req.user._id).replies } });
     } catch (e) {
       console.error('Notification reply failed:', e);
       return res.status(500).json({ success: false, message: 'Failed to send reply' });

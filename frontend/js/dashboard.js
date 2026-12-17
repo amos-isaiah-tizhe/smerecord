@@ -446,11 +446,13 @@ async function onBookSwitch() {
 async function loadTxsForBook(bookId) {
   if (!bookId) { _txs = []; return; }
   try {
-    const res = await Transactions.list({ bookId, limit: 20 });
-    _txs = (res?.success && res?.data?.transactions) ? res.data.transactions : [];
+    const res = await Transactions.all({ bookId });
+    if (!res?.success) throw new Error(res?.message || 'Request failed');
+    _txs = res.data.transactions;
   } catch (e) {
     console.error('loadTxsForBook error:', e);
     _txs = [];
+    toast('Could not load transactions. Totals are incomplete, please refresh.', 'error');
   }
 }
 
@@ -1166,12 +1168,16 @@ function exportCSV() {
   toast('CSV exported!', 'success');
 }
 
-function downloadBackup() {
+async function downloadBackup() {
+  // Backup covers every record book, not only the open one
+  const res = await Transactions.all();
+  if (!res?.success) { toast('Backup failed. Please try again.', 'error'); return; }
+
   const data = {
     exportedAt: new Date().toISOString(),
     user: session,
     books: _books,
-    transactions: _txs,
+    transactions: res.data.transactions,
     categories: _categories
   };
 
