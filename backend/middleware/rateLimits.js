@@ -12,7 +12,7 @@ const mkLimit = (max, message) => rateLimit({
 module.exports = function applyRateLimits(app) {
   app.use(mkLimit(300, 'Too many requests. Please slow down.'));
   app.use([
-    '/api/auth/login', '/api/auth/register', '/api/auth/forgot-password',
+    '/api/auth/login', '/api/auth/register', '/api/auth/resend-verification', '/api/auth/forgot-password',
     '/api/auth/reset-password', '/api/auth/me/password',
   ], mkLimit(20, 'Too many auth attempts.'));
   app.use('/api/admin/auth/login', mkLimit(10, 'Too many admin attempts.'));

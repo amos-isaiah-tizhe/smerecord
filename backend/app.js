@@ -15,6 +15,13 @@ const os      = require('os');
 if (cluster.isPrimary) {
   require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 
+  const provider = require('./utils/mailer').getProvider();
+  if (provider === 'none' && process.env.NODE_ENV === 'production') {
+    console.warn('⚠️  No email provider configured: verification and reset emails cannot be sent.');
+  } else {
+    console.log(`📧 Email provider: ${provider}`);
+  }
+
   const cpuCount = os.cpus().length;
   console.log(`\n🔀 Starting ${cpuCount} worker${cpuCount > 1 ? 's' : ''} (${cpuCount} CPU core${cpuCount > 1 ? 's' : ''} available)`);
 

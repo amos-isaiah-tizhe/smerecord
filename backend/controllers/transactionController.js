@@ -5,6 +5,7 @@
  * This is called CRUD (Create, Read, Update, Delete).
  */
 
+const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
 const { successResponse, errorResponse, escapeRegex } = require('../utils/helpers');
 
@@ -225,7 +226,86 @@ const getAllForUser = async (req, res) => {
   }
 };
 
+const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+
+// The database does the adding up, so a book with 100,000 records is as fast
+// as one with 10. `from` (YYYY-MM-DD) limits the totals and categories to a
+// period; the 6-month trend always covers the last 6 calendar months (UTC).
+const buildSummaryPipeline = ({ userId, bookId, from, now = new Date() }) => {
+  const base = { userId, isDeleted: false };
+  if (bookId) base.bookId = bookId;
+  const period = from ? { date: { $gte: from } } : {};
+  const monthsStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
+  return [
+    { $match: base },
+    { $facet: {
+      totals: [
+        { $match: period },
+        { $group: { _id: { type: '$type', method: '$paymentMethod' }, total: { $sum: '$amount' }, count: { $sum: 1 } } },
+      ],
+      categories: [
+        { $match: { ...period, type: 'expense' } },
+        { $group: { _id: '$category', total: { $sum: '$amount' } } },
+        { $sort: { total: -1 } },
+      ],
+      monthly: [
+        { $match: { date: { $gte: monthsStart } } },
+        { $group: { _id: { y: { $year: '$date' }, m: { $month: '$date' }, type: '$type' }, total: { $sum: '$amount' } } },
+      ],
+    } },
+  ];
+};
+
+const formatSummary = (facet, now = new Date()) => {
+  const out = {
+    totals: { income: 0, expense: 0, incomeCount: 0, expenseCount: 0, cash: 0 },
+    byMethod: { cash: { income: 0, expense: 0 }, bank: { income: 0, expense: 0 } },
+    expenseByCategory: [],
+    monthly: [],
+  };
+  for (const g of facet.totals || []) {
+    const { type, method } = g._id;
+    out.totals[type] += g.total;
+    out.totals[type + 'Count'] += g.count;
+    const m = method === 'bank' ? 'bank' : 'cash';
+    out.byMethod[m][type] += g.total;
+  }
+  out.totals.cash = out.byMethod.cash.income - out.byMethod.cash.expense;
+  for (const k of ['income', 'expense', 'cash']) out.totals[k] = round2(out.totals[k]);
+  for (const m of ['cash', 'bank']) for (const t of ['income', 'expense']) out.byMethod[m][t] = round2(out.byMethod[m][t]);
+  out.expenseByCategory = (facet.categories || []).map(c => ({ category: c._id || 'Other', total: round2(c.total) }));
+  const found = {};
+  for (const g of facet.monthly || []) found[`${g._id.y}-${g._id.m}-${g._id.type}`] = g.total;
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+    out.monthly.push({ year: y, month: m, income: round2(found[`${y}-${m}-income`] || 0), expense: round2(found[`${y}-${m}-expense`] || 0) });
+  }
+  return out;
+};
+
+// GET /api/transactions/summary?bookId=xxx&from=YYYY-MM-DD
+const getSummary = async (req, res) => {
+  try {
+    const { bookId, from } = req.query;
+    if (bookId && !mongoose.isValidObjectId(bookId)) return errorResponse(res, 'Invalid book', 400);
+    if (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) return errorResponse(res, 'Invalid date', 400);
+    const pipeline = buildSummaryPipeline({
+      userId: req.user._id,
+      bookId: bookId ? new mongoose.Types.ObjectId(bookId) : undefined,
+      from: from ? new Date(from) : undefined,
+    });
+    const [facet] = await Transaction.aggregate(pipeline);
+    return successResponse(res, formatSummary(facet || {}));
+  } catch (error) {
+    return errorResponse(res, error.message, 500);
+  }
+};
+
 module.exports = {
+  buildSummaryPipeline,
+  formatSummary,
+  getSummary,
   getAllForUser,
   createTransaction,
   getTransactions,

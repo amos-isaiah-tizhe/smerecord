@@ -4,10 +4,9 @@ const { body } = require('express-validator');
 const router = express.Router();
 const crypto = require('crypto');
 const verifyTurnstile = require('../middleware/verifyTurnstile');
-const { sendMail } = require('../utils/mailer');
 
 const {
-  register, login, verifyEmail,
+  register, login, verifyEmail, resendVerification,
   forgotPassword, resetPassword,
   getMe, updateProfile
 } = require('../controllers/authController');
@@ -50,6 +49,9 @@ router.post('/login',
   validate,
   login
 );
+
+// POST /api/auth/resend-verification
+router.post('/resend-verification', resendVerification);
 
 // GET  /api/auth/verify-email/:token
 router.get('/verify-email/:token', verifyEmail);

@@ -56,6 +56,15 @@ const protect = async (req, res, next) => {
       });
     }
 
+    // A password change or reset signs the user out everywhere
+    if (user.passwordChangedAt &&
+        decoded.iat < Math.floor(new Date(user.passwordChangedAt).getTime() / 1000)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Your password was changed. Please log in again.'
+      });
+    }
+
     if (user.isSuspended) {
       return res.status(403).json({
         success: false,

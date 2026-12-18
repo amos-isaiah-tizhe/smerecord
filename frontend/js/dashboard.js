@@ -20,7 +20,11 @@ try { if (window.Chart) Chart.defaults.devicePixelRatio = window.devicePixelRati
 
 // In-memory cache
 let _books = [];
-let _txs = [];
+let _summary = null;           // totals calculated by the server
+let _txList = [];              // transactions shown on the Transactions page
+let _txPage = 1, _txTotal = 0;
+let _dashSeq = 0, _txSeq = 0, _searchTimer = null;
+let monthlyChartInst = null, methodChartInst = null;
 let _categories = [];
 let _notifications = [];
 let _notificationActiveTab = 'all';
@@ -145,7 +149,6 @@ async function loadAllData() {
 
     refreshCategoryDropdowns();
     renderBookSwitcher();
-    await loadTxsForBook(activeBookId);
     refreshDashboard();
   } catch (e) {
     console.error('loadAllData error:', e);
@@ -437,23 +440,9 @@ async function onBookSwitch() {
   if (!sel) return;
   activeBookId = sel.value;
   if (!activeBookId) return;
-  await loadTxsForBook(activeBookId);
   refreshDashboard();
   renderTransactionsPage();
   renderCategoriesPage();
-}
-
-async function loadTxsForBook(bookId) {
-  if (!bookId) { _txs = []; return; }
-  try {
-    const res = await Transactions.all({ bookId });
-    if (!res?.success) throw new Error(res?.message || 'Request failed');
-    _txs = res.data.transactions;
-  } catch (e) {
-    console.error('loadTxsForBook error:', e);
-    _txs = [];
-    toast('Could not load transactions. Totals are incomplete, please refresh.', 'error');
-  }
 }
 
 function renderBooksPage() {
@@ -497,7 +486,6 @@ async function switchBook(bookId) {
   activeBookId = bookId;
   const sel = document.getElementById('activeBookSelect');
   if (sel) sel.value = bookId;
-  await loadTxsForBook(bookId);
   refreshDashboard();
   showPage('dashboard');
   toast('Record book switched', 'info');
@@ -543,7 +531,6 @@ async function saveBook() {
 
     renderBookSwitcher();
 
-    await loadTxsForBook(activeBookId);
 
     renderBooksPage();
 
@@ -559,68 +546,48 @@ async function saveBook() {
 // ══════════════════════════════════════════════════════
 // DASHBOARD
 // ══════════════════════════════════════════════════════
-function refreshDashboard() {
-  const period = document.getElementById('dashPeriod')?.value || 'month';
-  let txs = _txs.slice();
-
-  // Filter by period
-  txs = filterByPeriod(txs, period);
-
-  const income = txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const expense = txs.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
-  const balance = income - expense;
-  const pm = t => t.paymentMethod || t.method || 'cash';
-  const cash = txs.filter(t => pm(t) === 'cash').reduce((s, t) => {
-    return s + (t.type === 'income' ? t.amount : -t.amount);
-  }, 0);
-
-  const incomeTxs = txs.filter(t => t.type === 'income').length;
-  const expenseTxs = txs.filter(t => t.type === 'expense').length;
-
-  const dashElements = {
-    income: document.getElementById('dashIncome'),
-    expense: document.getElementById('dashExpense'),
-    balance: document.getElementById('dashBalance'),
-    cash: document.getElementById('dashCash'),
-    incomeTx: document.getElementById('dashIncomeTx'),
-    expenseTx: document.getElementById('dashExpenseTx'),
-    balanceNote: document.getElementById('dashBalanceNote'),
-    cashNote: document.getElementById('dashCashNote')
-  };
-
-  if (dashElements.income) dashElements.income.textContent = fmt(income);
-  if (dashElements.expense) dashElements.expense.textContent = fmt(expense);
-  if (dashElements.balance) dashElements.balance.textContent = fmt(balance);
-  if (dashElements.cash) dashElements.cash.textContent = fmt(Math.max(0, cash));
-  if (dashElements.incomeTx) dashElements.incomeTx.textContent = incomeTxs + ' transaction' + (incomeTxs !== 1 ? 's' : '');
-  if (dashElements.expenseTx) dashElements.expenseTx.textContent = expenseTxs + ' transaction' + (expenseTxs !== 1 ? 's' : '');
-  if (dashElements.balanceNote) dashElements.balanceNote.textContent = balance >= 0 ? 'Profit' : 'Loss';
-  if (dashElements.cashNote) dashElements.cashNote.textContent = 'Cash transactions only';
-
-  renderRecentTx(txs);
-  renderBarChart(txs);
-  renderPieChart(txs);
+// YYYY-MM-DD for the start of a period, using the user's own calendar
+function periodFrom(period) {
+  const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const now = new Date();
+  if (period === 'today') return ymd(now);
+  if (period === 'week') return ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay()));
+  if (period === 'month') return ymd(new Date(now.getFullYear(), now.getMonth(), 1));
+  return '';
 }
 
-function filterByPeriod(txs, period) {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+async function refreshDashboard() {
+  if (!activeBookId) return;
+  const seq = ++_dashSeq;
+  const period = document.getElementById('dashPeriod')?.value || 'month';
+  const q = { bookId: activeBookId };
+  const from = periodFrom(period);
+  if (from) q.from = from;
 
-  if (period === 'all') return txs;
-  if (period === 'today') return txs.filter(t => new Date(t.date) >= today);
+  const [sumRes, recentRes] = await Promise.all([
+    Transactions.summary(q),
+    Transactions.list({ ...q, limit: 8 })
+  ]);
+  if (seq !== _dashSeq) return; // a newer request replaced this one
+  if (!sumRes?.success) { toast('Could not load your totals. Please refresh.', 'error'); return; }
 
-  if (period === 'week') {
-    const weekStart = new Date(today);
-    weekStart.setDate(today.getDate() - today.getDay());
-    return txs.filter(t => new Date(t.date) >= weekStart);
-  }
+  _summary = sumRes.data;
+  const t = _summary.totals;
+  const balance = t.income - t.expense;
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
 
-  if (period === 'month') {
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    return txs.filter(t => new Date(t.date) >= monthStart);
-  }
+  set('dashIncome', fmt(t.income));
+  set('dashExpense', fmt(t.expense));
+  set('dashBalance', fmt(balance));
+  set('dashCash', fmt(Math.max(0, t.cash)));
+  set('dashIncomeTx', t.incomeCount + ' transaction' + (t.incomeCount !== 1 ? 's' : ''));
+  set('dashExpenseTx', t.expenseCount + ' transaction' + (t.expenseCount !== 1 ? 's' : ''));
+  set('dashBalanceNote', balance >= 0 ? 'Profit' : 'Loss');
+  set('dashCashNote', 'Cash transactions only');
 
-  return txs;
+  renderRecentTx(recentRes?.data?.transactions || []);
+  renderBarChart(_summary.monthly);
+  renderPieChart(_summary.expenseByCategory);
 }
 
 function renderRecentTx(txs) {
@@ -656,26 +623,10 @@ function renderRecentTx(txs) {
 // ══════════════════════════════════════════════════════
 // CHARTS
 // ══════════════════════════════════════════════════════
-function renderBarChart(txs) {
-  // Group by month (last 6 months)
-  const months = [];
-  const incomes = [];
-  const expenses = [];
-
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date();
-    d.setMonth(d.getMonth() - i);
-    const label = d.toLocaleString('default', { month: 'short' });
-    const yr = d.getFullYear();
-    const mo = d.getMonth();
-    const filtered = txs.filter(t => {
-      const td = new Date(t.date);
-      return td.getFullYear() === yr && td.getMonth() === mo;
-    });
-    months.push(label);
-    incomes.push(filtered.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0));
-    expenses.push(filtered.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0));
-  }
+function renderBarChart(monthly) {
+  const months = monthly.map(m => new Date(Date.UTC(m.year, m.month - 1, 1)).toLocaleString('default', { month: 'short', timeZone: 'UTC' }));
+  const incomes = monthly.map(m => m.income);
+  const expenses = monthly.map(m => m.expense);
 
   if (barChartInst) barChartInst.destroy();
 
@@ -703,17 +654,9 @@ function renderBarChart(txs) {
   });
 }
 
-function renderPieChart(txs) {
-  const expTxs = txs.filter(t => t.type === 'expense');
-  const catMap = {};
-
-  expTxs.forEach(t => {
-    const cat = t.category || 'Other';
-    catMap[cat] = (catMap[cat] || 0) + t.amount;
-  });
-
-  const labels = Object.keys(catMap);
-  const data = Object.values(catMap);
+function renderPieChart(categories) {
+  const labels = categories.map(c => c.category);
+  const data = categories.map(c => c.total);
   const colors = ['#ff4d6d', '#f5a623', '#3b82f6', '#7c3aed', '#8B5CF6', '#06b6d4', '#10b981', '#f59e0b'];
 
   const canvasEl = document.getElementById('pieChart');
@@ -827,7 +770,6 @@ async function saveTx(type) {
   });
 
   if (res?.success) {
-    _txs.unshift(res.data.transaction);
     const booksRes = await Books.list();
     _books = booksRes?.data?.books || [];
     type === 'income' ? clearTxForm() : clearTxForm2();
@@ -840,45 +782,36 @@ async function saveTx(type) {
   }
 }
 
-function renderTransactionsPage() {
-  let txs = _txs.slice();
-  const el_filterType = document.getElementById('filterType');
-  const el_filterMethod = document.getElementById('filterMethod');
-  const el_filterCategory = document.getElementById('filterCategory');
-  const el_filterFrom = document.getElementById('filterFrom');
-  const el_filterTo = document.getElementById('filterTo');
-  const el_globalSearch = document.getElementById('globalSearch');
+function currentTxFilters() {
+  const val = id => document.getElementById(id)?.value || '';
+  const f = { type: val('filterType'), paymentMethod: val('filterMethod'), category: val('filterCategory'),
+              from: val('filterFrom'), to: val('filterTo'), search: val('globalSearch').trim() };
+  return Object.fromEntries(Object.entries(f).filter(([, v]) => v));
+}
 
-  const type = el_filterType?.value || '';
-  const meth = el_filterMethod?.value || '';
-  const cat = el_filterCategory?.value || '';
-  const from = el_filterFrom?.value || '';
-  const to = el_filterTo?.value || '';
-  const search = (el_globalSearch?.value || '').toLowerCase();
+// Filters, search and paging all run on the server
+function renderTransactionsPage() { _txPage = 1; return fetchTxPage(false); }
+function loadMoreTx() { _txPage += 1; return fetchTxPage(true); }
 
-  if (type) txs = txs.filter(t => t.type === type);
-  const pm2 = t => t.paymentMethod || t.method || 'cash';
-  if (meth) txs = txs.filter(t => pm2(t) === meth);
-  if (cat) txs = txs.filter(t => t.category === cat);
-  if (from) txs = txs.filter(t => t.date >= from);
-  if (to) txs = txs.filter(t => t.date <= to);
-  if (search) txs = txs.filter(t =>
-    (t.description || t.desc || '').toLowerCase().includes(search) ||
-    (t.category || '').toLowerCase().includes(search)
-  );
-
-  txs.sort((a, b) => new Date(b.date) - new Date(a.date));
-
+async function fetchTxPage(append) {
   const tbody = document.getElementById('allTxBody');
+  if (!tbody || !activeBookId) return;
+  const seq = ++_txSeq;
+  const res = await Transactions.list({ bookId: activeBookId, ...currentTxFilters(), page: _txPage, limit: 50 });
+  if (seq !== _txSeq) return;
+  if (!res?.success) { toast(res?.message || 'Could not load transactions', 'error'); return; }
 
-  if (txs.length === 0) {
+  _txList = append ? _txList.concat(res.data.transactions) : res.data.transactions;
+  _txTotal = res.data.pagination.total;
+
+  if (_txList.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8">
       <div class="empty-state"><i class="fa-solid fa-receipt"></i><p>No transactions match your filters.</p></div>
     </td></tr>`;
     return;
   }
 
-  tbody.innerHTML = txs.map(t => `
+  const rows = _txList.map(t => `
     <tr>
       <td>${fmtDate(t.date)}</td>
       <td><span class="type-badge ${t.type}">${t.type}</span></td>
@@ -894,15 +827,21 @@ function renderTransactionsPage() {
           </button>
         </div>
       </td>
-    </tr>
-  `).join('');
+    </tr>`).join('');
+
+  const more = _txList.length < _txTotal
+    ? `<tr><td colspan="8" style="text-align:center;">
+         <button class="btn-green" style="width:auto;padding:10px 18px;" data-action="loadMoreTx">
+           Load more (${_txList.length} of ${_txTotal})
+         </button></td></tr>`
+    : '';
+  tbody.innerHTML = rows + more;
 }
 
 async function deleteTx(id) {
   if (!confirm('Delete this transaction?')) return;
   const res = await Transactions.delete(id);
   if (res?.success) {
-    _txs = _txs.filter(t => String(t._id || t.id) !== String(id));
     renderTransactionsPage();
     refreshDashboard();
     toast('Transaction deleted', 'info');
@@ -930,7 +869,8 @@ function clearFilters() {
 function handleSearch() {
   const el_pageTransactions = document.getElementById('page-transactions');
   if (el_pageTransactions && el_pageTransactions.classList.contains('active')) {
-    renderTransactionsPage();
+    clearTimeout(_searchTimer);
+    _searchTimer = setTimeout(renderTransactionsPage, 300);
   }
 }
 
@@ -1072,65 +1012,48 @@ async function deleteCat(id) {
 // ══════════════════════════════════════════════════════
 // REPORTS
 // ══════════════════════════════════════════════════════
-function renderReports() {
-  const txs = _txs.slice();
-
-  // Monthly chart (last 6 months)
-  const months = [], incomes = [], expenses = [];
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(); d.setMonth(d.getMonth() - i);
-    const yr = d.getFullYear(), mo = d.getMonth();
-    const filtered = txs.filter(t => { const td = new Date(t.date); return td.getFullYear() === yr && td.getMonth() === mo; });
-    months.push(d.toLocaleString('default', { month: 'short' }));
-    incomes.push(filtered.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0));
-    expenses.push(filtered.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0));
-  }
+async function renderReports() {
+  if (!activeBookId) return;
+  const res = await Transactions.summary({ bookId: activeBookId });
+  if (!res?.success) { toast('Could not load reports. Please refresh.', 'error'); return; }
+  const sum = res.data;
 
   const monthlyChartEl = document.getElementById('monthlyChart');
-  if (!monthlyChartEl) return;
-  const mCtx = monthlyChartEl.getContext('2d');
-  new Chart(mCtx, {
+  const methodChartEl = document.getElementById('methodChart');
+  if (!monthlyChartEl || !methodChartEl) return;
+
+  // Close the old charts first, or Chart.js refuses to draw on the same canvas twice
+  if (monthlyChartInst) monthlyChartInst.destroy();
+  if (methodChartInst) methodChartInst.destroy();
+
+  monthlyChartInst = new Chart(monthlyChartEl.getContext('2d'), {
     type: 'line',
     data: {
-      labels: months,
+      labels: sum.monthly.map(m => new Date(Date.UTC(m.year, m.month - 1, 1)).toLocaleString('default', { month: 'short', timeZone: 'UTC' })),
       datasets: [
-        { label: 'Income', data: incomes, borderColor: '#8B5CF6', backgroundColor: 'rgba(139,92,246,0.1)', fill: true, tension: 0.4 },
-        { label: 'Expense', data: expenses, borderColor: '#ff4d6d', backgroundColor: 'rgba(255,77,109,0.1)', fill: true, tension: 0.4 }
+        { label: 'Income', data: sum.monthly.map(m => m.income), borderColor: '#8B5CF6', backgroundColor: 'rgba(139,92,246,0.1)', fill: true, tension: 0.4 },
+        { label: 'Expense', data: sum.monthly.map(m => m.expense), borderColor: '#ff4d6d', backgroundColor: 'rgba(255,77,109,0.1)', fill: true, tension: 0.4 }
       ]
     },
     options: { responsive: true, plugins: { legend: { position: 'bottom' } }, scales: { y: { grid: { color: '#eef' } } } }
   });
 
-  // Cash vs Bank chart
-  const pm = t => t.paymentMethod || t.method || 'cash';
-  const cashInc = txs.filter(t => t.type === 'income' && pm(t) === 'cash').reduce((s, t) => s + t.amount, 0);
-  const bankInc = txs.filter(t => t.type === 'income' && pm(t) === 'bank').reduce((s, t) => s + t.amount, 0);
-  const cashExp = txs.filter(t => t.type === 'expense' && pm(t) === 'cash').reduce((s, t) => s + t.amount, 0);
-  const bankExp = txs.filter(t => t.type === 'expense' && pm(t) === 'bank').reduce((s, t) => s + t.amount, 0);
-
-  const methodChartEl = document.getElementById('methodChart');
-  if (!methodChartEl) return;
-  const mCtx2 = methodChartEl.getContext('2d');
-  new Chart(mCtx2, {
+  const bm = sum.byMethod;
+  methodChartInst = new Chart(methodChartEl.getContext('2d'), {
     type: 'bar',
     data: {
       labels: ['Cash', 'Bank'],
       datasets: [
-        { label: 'Income', data: [cashInc, bankInc], backgroundColor: 'rgba(139,92,246,0.7)', borderRadius: 6 },
-        { label: 'Expense', data: [cashExp, bankExp], backgroundColor: 'rgba(255,77,109,0.7)', borderRadius: 6 }
+        { label: 'Income', data: [bm.cash.income, bm.bank.income], backgroundColor: 'rgba(139,92,246,0.7)', borderRadius: 6 },
+        { label: 'Expense', data: [bm.cash.expense, bm.bank.expense], backgroundColor: 'rgba(255,77,109,0.7)', borderRadius: 6 }
       ]
     },
     options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
   });
 
-  // Category breakdown cards
-  const expTxs = txs.filter(t => t.type === 'expense');
-  const catMap = {};
-  expTxs.forEach(t => { const c = t.category || 'Other'; catMap[c] = (catMap[c] || 0) + t.amount; });
-  const totalExp = Object.values(catMap).reduce((s, v) => s + v, 0);
-
+  const totalExp = sum.totals.expense;
   const container = document.getElementById('categoryBreakdown');
-  container.innerHTML = Object.entries(catMap).sort((a, b) => b[1] - a[1]).map(([cat, amt]) => {
+  container.innerHTML = sum.expenseByCategory.map(({ category: cat, total: amt }) => {
     const pct = totalExp ? Math.round(amt / totalExp * 100) : 0;
     return `
     <div style="background:var(--surface-2); border-radius:10px; padding:14px; border:1px solid var(--border);">
@@ -1147,18 +1070,27 @@ function renderReports() {
 // ══════════════════════════════════════════════════════
 // EXPORT
 // ══════════════════════════════════════════════════════
-function exportCSV() {
-  const txs = _txs.slice();
+// One CSV cell: quoted, and neutralised if a spreadsheet could read it as a formula
+function csvCell(v) {
+  let t = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return '"' + t.replace(/"/g, '""') + '"';
+}
+
+async function exportCSV() {
+  const res = await Transactions.all({ bookId: activeBookId });
+  if (!res?.success) { toast('Export failed. Please try again.', 'error'); return; }
+  const txs = res.data.transactions;
   if (txs.length === 0) { toast('No transactions to export', 'error'); return; }
 
   const headers = ['Date', 'Type', 'Category', 'Sub-Category', 'Description', 'Method', 'Amount'];
   const rows = txs.map(t => [
-    t.date, t.type, t.category || '', t.subCategory || '',
-    (t.description || t.desc || '').replace(/,/g, ';'), t.paymentMethod || t.method || 'cash', t.amount
+    String(t.date).slice(0, 10), t.type, t.category || '', t.subCategory || '',
+    t.description || t.desc || '', t.paymentMethod || t.method || 'cash', t.amount
   ]);
 
-  const csvContent = [headers, ...rows].map(r => r.join(',')).join('\n');
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const csvContent = [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob(['\ufeff' + csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1266,7 +1198,9 @@ async function changePassword() {
     currentEl.value = '';
     newEl.value = '';
     confirmEl.value = '';
-    toast('Password changed successfully', 'success');
+    toast('Password changed. Please log in again.', 'success');
+    // Every old login is now invalid, so go straight to the login page
+    setTimeout(() => Auth.logout(), 1200);
   } else {
     toast(res?.message || 'Failed to change password', 'error');
   }
@@ -1288,6 +1222,7 @@ async function clearAllData() {
     toast('All data cleared. Starting fresh!', 'info');
     // Reload the full dashboard so books/transactions/categories all reflect the reset
     await refreshDashboard();
+    renderTransactionsPage();
   } else {
     toast(res?.message || 'Failed to clear data', 'error');
   }

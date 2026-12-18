@@ -81,3 +81,50 @@ test('login attempts are still limited', async () => {
   for (let i = 0; i < 25; i++) last = await call('POST', '/api/auth/login', {});
   assert.strictEqual(last.status, 429);
 });
+
+// ── Password change signs out older logins ──
+test('a token issued before a password change is rejected', async () => {
+  const stale = jwt.sign({ id: me, iat: Math.floor(Date.now() / 1000) - 60 }, 'test-secret');
+  const prev = User.findById;
+  User.findById = () => ({ lean: async () => ({ _id: me, passwordChangedAt: new Date() }) });
+  const res = await fetch(base + '/api/auth/notifications', { headers: { Authorization: 'Bearer ' + stale } });
+  User.findById = prev;
+  assert.strictEqual(res.status, 401);
+});
+
+// ── Email provider choice ──
+test('email provider is chosen from the environment', () => {
+  const { getProvider } = require('../utils/mailer');
+  const keep = { ...process.env };
+  for (const k of ['BREVO_API_KEY', 'RESEND_API_KEY', 'SMTP_HOST']) delete process.env[k];
+  assert.strictEqual(getProvider(), 'none');
+  process.env.SMTP_HOST = 'smtp.example.com'; assert.strictEqual(getProvider(), 'smtp');
+  process.env.RESEND_API_KEY = 'k'; assert.strictEqual(getProvider(), 'resend');
+  process.env.BREVO_API_KEY = 'k'; assert.strictEqual(getProvider(), 'brevo');
+  Object.assign(process.env, keep);
+});
+
+test('with no provider configured, sending fails loudly instead of silently', async () => {
+  const { sendEmail } = require('../utils/mailer');
+  const keep = { ...process.env };
+  for (const k of ['BREVO_API_KEY', 'RESEND_API_KEY', 'SMTP_HOST']) delete process.env[k];
+  await assert.rejects(() => sendEmail({ to: 'a@b.c', subject: 's', html: '<p>x</p>' }), /No email provider/);
+  Object.assign(process.env, keep);
+});
+
+test('Brevo and Resend requests are shaped correctly', async () => {
+  const { sendEmail } = require('../utils/mailer');
+  const realFetch = global.fetch; const calls = [];
+  global.fetch = async (url, opts) => { calls.push({ url, opts }); return { ok: true }; };
+  const keep = { ...process.env };
+  for (const k of ['BREVO_API_KEY', 'RESEND_API_KEY', 'SMTP_HOST']) delete process.env[k];
+  process.env.EMAIL_FROM = 'hello@example.com';
+  process.env.BREVO_API_KEY = 'bk';
+  await sendEmail({ to: 'u@x.com', subject: 'Hi', html: '<p>x</p>' });
+  delete process.env.BREVO_API_KEY; process.env.RESEND_API_KEY = 'rk';
+  await sendEmail({ to: 'u@x.com', subject: 'Hi', html: '<p>x</p>' });
+  global.fetch = realFetch; Object.assign(process.env, keep);
+  assert.match(calls[0].url, /api\.brevo\.com/); assert.strictEqual(calls[0].opts.headers['api-key'], 'bk');
+  assert.strictEqual(JSON.parse(calls[0].opts.body).to[0].email, 'u@x.com');
+  assert.match(calls[1].url, /api\.resend\.com/); assert.strictEqual(calls[1].opts.headers.Authorization, 'Bearer rk');
+});

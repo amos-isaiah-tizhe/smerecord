@@ -32,6 +32,9 @@ const UserSchema = new mongoose.Schema(
     },
 
     // We NEVER store plain passwords — only the bcrypt hash
+    // Set whenever the password changes; older login tokens stop working
+    passwordChangedAt: { type: Date },
+
     passwordHash: {
       type:     String,
       required: true,
@@ -63,6 +66,7 @@ const UserSchema = new mongoose.Schema(
 // Hash password before save
 UserSchema.pre('save', async function (next) {
   if (!this.isModified('passwordHash')) return next();
+  if (!this.isNew) this.passwordChangedAt = new Date();
   const salt = await bcrypt.genSalt(10);
   this.passwordHash = await bcrypt.hash(this.passwordHash, salt);
   next();

@@ -17,27 +17,62 @@ const BRAND = {
   border:   '#e5e7eb'
 };
 
+// Which provider is configured. Free Render services block SMTP ports, so an
+// HTTPS provider (Brevo or Resend) is the one that works there.
+const getProvider = () => {
+  if (process.env.BREVO_API_KEY)  return 'brevo';
+  if (process.env.RESEND_API_KEY) return 'resend';
+  if (process.env.SMTP_HOST)      return 'smtp';
+  return 'none';
+};
+
+const fromAddress = () => process.env.EMAIL_FROM || 'noreply@smerecord.com';
+
+const postJson = async (url, headers, payload, name) => {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`${name} rejected the email (${res.status}): ${(await res.text()).slice(0, 300)}`);
+};
+
 const createTransporter = () =>
   nodemailer.createTransport({
     host:   process.env.SMTP_HOST,
     port:   parseInt(process.env.SMTP_PORT, 10) || 587,
     secure: parseInt(process.env.SMTP_PORT, 10) === 465,
     auth:   { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-    tls:    { rejectUnauthorized: false }
+    connectionTimeout: 10000,
+    greetingTimeout:   10000,
+    socketTimeout:     15000,
   });
 
 const sendEmail = async ({ to, subject, html, text }) => {
-  const transporter = createTransporter();
-  await transporter.sendMail({
-    from:    `"${BRAND.name}" <${process.env.EMAIL_FROM || 'noreply@smerecord.com'}>`,
-    to,
-    subject,
-    html,
-    text:    text || html.replace(/<style[\s\S]*?<\/style>/gi, '')
-                        .replace(/<[^>]+>/g, ' ')
-                        .replace(/\s+/g, ' ')
-                        .trim()
-  });
+  const plain = text || html.replace(/<style[\s\S]*?<\/style>/gi, '')
+                            .replace(/<[^>]+>/g, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim();
+  const provider = getProvider();
+
+  if (provider === 'brevo') {
+    return postJson('https://api.brevo.com/v3/smtp/email',
+      { 'api-key': process.env.BREVO_API_KEY },
+      { sender: { name: BRAND.name, email: fromAddress() }, to: [{ email: to }], subject, htmlContent: html, textContent: plain },
+      'Brevo');
+  }
+  if (provider === 'resend') {
+    return postJson('https://api.resend.com/emails',
+      { Authorization: 'Bearer ' + process.env.RESEND_API_KEY },
+      { from: `${BRAND.name} <${fromAddress()}>`, to: [to], subject, html, text: plain },
+      'Resend');
+  }
+  if (provider === 'smtp') {
+    await createTransporter().sendMail({ from: `"${BRAND.name}" <${fromAddress()}>`, to, subject, html, text: plain });
+    return;
+  }
+  throw new Error('No email provider is configured (set BREVO_API_KEY, RESEND_API_KEY or SMTP_HOST)');
 };
 
 /**
@@ -195,4 +230,4 @@ const sendPasswordResetEmail = async (user, token) => {
   });
 };
 
-module.exports = { sendEmail, sendVerificationEmail, sendPasswordResetEmail };
+module.exports = { getProvider, sendEmail, sendVerificationEmail, sendPasswordResetEmail };

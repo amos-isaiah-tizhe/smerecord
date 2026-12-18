@@ -58,15 +58,18 @@ const register = async (req, res) => {
       currency: 'NGN'
     });
 
+    let emailSent = false;
     // Send verification email — only in production
     // In development, auto-verify the user so you can test without email
     if (process.env.NODE_ENV === 'production') {
-      // Fire-and-forget — don't await the email so the user gets a response
-      // instantly instead of waiting 2-5 seconds for SMTP to respond.
-      // If the email fails, the user can request a new one. The account
-      // is already created so we should never block the response for this.
-      sendVerificationEmail(user, verificationToken)
-        .catch(err => console.warn('⚠️  Verification email failed:', err.message));
+      // The account exists either way. If the email fails we say so, and the
+      // user can ask for another one from the login page.
+      try {
+        await sendVerificationEmail(user, verificationToken);
+        emailSent = true;
+      } catch (err) {
+        console.error('❌ Verification email failed:', err.message);
+      }
     } else {
       // Dev mode: auto-verify immediately so you don't need to click a link
       user.isVerified          = true;
@@ -79,10 +82,15 @@ const register = async (req, res) => {
     // Generate JWT token for immediate login after registration
     const token = generateToken(user._id);
 
+    const isProd = process.env.NODE_ENV === 'production';
+    const message = !isProd ? 'Registration successful!'
+      : emailSent ? 'Registration successful! Please check your email to verify your account.'
+      : 'Account created, but we could not send the verification email. On the login page, choose "Resend verification email".';
     return successResponse(res, {
       token,
-      user: user.toPublicJSON()
-    }, process.env.NODE_ENV === 'production' ? 'Registration successful! Please check your email to verify your account.' : 'Registration successful!', 201);
+      user: user.toPublicJSON(),
+      emailSent: isProd ? emailSent : undefined
+    }, message, 201);
 
   } catch (error) {
     console.error('Register error:', error);
@@ -119,11 +127,11 @@ const login = async (req, res) => {
     // In dev mode this check is skipped because register() auto-verifies the
     // user so you can test without clicking an email link.
     if (process.env.NODE_ENV === 'production' && !user.isVerified) {
-      return errorResponse(
-        res,
-        'Please verify your email before logging in. Check your inbox for the verification link.',
-        401
-      );
+      return res.status(403).json({
+        success: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your email before logging in. Check your inbox (and spam) for the verification link.'
+      });
     }
 
     // Block suspended accounts
@@ -147,6 +155,39 @@ const login = async (req, res) => {
 
 // ─────────────────────────────────────────
 // VERIFY EMAIL
+// POST /api/auth/resend-verification  { businessName, password }
+// Needs the right password, so nobody can use it to send mail to strangers.
+const resendVerification = async (req, res) => {
+  try {
+    const { businessName, password } = req.body;
+    const user = businessName && password && await User.findOne({
+      businessName: { $regex: new RegExp(`^${escapeRegex(businessName)}$`, 'i') }
+    }).select('+passwordHash +verificationToken +verificationTokenExpiry');
+
+    if (!user || !(await user.comparePassword(password))) {
+      return errorResponse(res, 'Invalid business name or password', 401);
+    }
+    if (user.isVerified) {
+      return successResponse(res, null, 'This email is already verified. You can log in.');
+    }
+
+    user.verificationToken       = generateSecureToken();
+    user.verificationTokenExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await user.save({ validateBeforeSave: false });
+
+    try {
+      await sendVerificationEmail(user, user.verificationToken);
+    } catch (err) {
+      console.error('❌ Verification email failed:', err.message);
+      return errorResponse(res, 'We could not send the email right now. Please try again later.', 502);
+    }
+    return successResponse(res, null, 'Verification email sent. Please check your inbox and spam folder.');
+  } catch (error) {
+    console.error('Resend verification error:', error);
+    return errorResponse(res, 'Could not resend the email', 500);
+  }
+};
+
 // GET /api/auth/verify-email/:token
 // ─────────────────────────────────────────
 const verifyEmail = async (req, res) => {
@@ -325,6 +366,7 @@ module.exports = {
   register,
   login,
   verifyEmail,
+  resendVerification,
   forgotPassword,
   resetPassword,
   getMe,

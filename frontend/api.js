@@ -78,6 +78,7 @@ const api = {
 const Auth = {
   register: (d) => api.post('/auth/register', d),
   login: (d) => api.post('/auth/login', d),
+  resendVerification: (d) => api.post('/auth/resend-verification', d),
   me: () => api.get('/auth/me'),
   update: (d) => api.put('/auth/me', d),
   changePassword: (d) => api.put('/auth/me/password', d),
@@ -111,6 +112,7 @@ const Books = {
 // ── TRANSACTIONS ──────────────────────────────────────────────────────────────
 const Transactions = {
   list: (p) => api.get('/transactions?' + new URLSearchParams(p || {}).toString()),
+  summary: (p) => api.get('/transactions/summary?' + new URLSearchParams(p || {}).toString()),
   all: (p) => api.get('/transactions/all?' + new URLSearchParams(p || {}).toString()),
   create: (d) => api.post('/transactions', d),
   update: (id, d) => api.put('/transactions/' + id, d),

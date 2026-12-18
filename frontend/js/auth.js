@@ -111,6 +111,20 @@ async function handleLogin() {
 
       showAlert(res?.message || 'Invalid business name or password.');
 
+      if (res?.code === 'EMAIL_NOT_VERIFIED') {
+        const alertBox = document.getElementById('authAlert');
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.textContent = 'Resend verification email';
+        link.style.cssText = 'display:block;margin-top:8px;background:none;border:0;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;';
+        link.addEventListener('click', async () => {
+          link.disabled = true;
+          const r = await Auth.resendVerification({ businessName: business, password });
+          showAlert(r?.message || 'Could not send the email. Please try again.');
+        });
+        alertBox.appendChild(link);
+      }
+
       // Reset Turnstile
       turnstile.reset();
       loginTurnstileToken = '';
