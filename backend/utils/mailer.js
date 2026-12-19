@@ -8,7 +8,7 @@ const nodemailer = require('nodemailer');
 
 const BRAND = {
   name:     'SME Record',
-  support:  process.env.SUPPORT_EMAIL || 'support@onexportalhq.com',
+  support:  process.env.SUPPORT_EMAIL || 'support@smerecord.com',
   primary:  '#6d28d9',   // purple
   bgOuter:  '#f3f4f6',
   bgCard:   '#ffffff',
@@ -28,7 +28,7 @@ const getProvider = () => {
 
 // EMAIL_FROM may be "me@example.com" or "Name <me@example.com>"
 const parseFrom = () => {
-  const raw = (process.env.EMAIL_FROM || 'noreply@onexportalhq.com').trim();
+  const raw = (process.env.EMAIL_FROM || 'noreply@smerecord.com').trim();
   const m = raw.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
   return { name: (m && m[1]) || BRAND.name, email: (m ? m[2] : raw).trim() };
 };
@@ -235,4 +235,46 @@ const sendPasswordResetEmail = async (user, token) => {
   });
 };
 
-module.exports = { parseFrom, getProvider, sendEmail, sendVerificationEmail, sendPasswordResetEmail };
+const escapeHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Security notice after a password change or reset
+const sendPasswordChangedEmail = async user => {
+  const when = new Date().toUTCString().replace('GMT', 'UTC');
+  const url  = `${process.env.CLIENT_URL}/forgot-password.html`;
+
+  const bodyHtml = `
+    <h1 style="margin:0 0 16px 0;font-size:22px;color:${BRAND.text};font-family:Arial,Helvetica,sans-serif;">
+      Your password was changed
+    </h1>
+    <p style="margin:0 0 12px 0;">Hi ${escapeHtml(user.fullName)},</p>
+    <p style="margin:0 0 16px 0;">
+      The password for your ${BRAND.name} account was changed on <strong>${when}</strong>.
+      You have been signed out on all devices.
+    </p>
+    <p style="margin:0 0 16px 0;">If this was you, no further action is needed.</p>
+    <p style="margin:0 0 16px 0;">
+      <strong>If this was not you</strong>, reset your password straight away and contact
+      <a href="mailto:${BRAND.support}" style="color:${BRAND.primary};">${BRAND.support}</a>.
+    </p>
+    ${button(url, 'Reset My Password')}`;
+
+  await sendEmail({
+    to:      user.email,
+    subject: `Your ${BRAND.name} password was changed`,
+    html:    baseLayout({
+      preheader: `Your ${BRAND.name} password was changed on ${when}.`,
+      title:     'Password changed',
+      bodyHtml
+    }),
+    text: `Hi ${user.fullName},\n\nYour ${BRAND.name} password was changed on ${when}. You have been signed out on all devices.\n\nIf this was not you, reset your password now: ${url}\nand contact ${BRAND.support}.`
+  });
+};
+
+// Never blocks or fails the request that triggered it
+const notifyPasswordChanged = user => {
+  if (process.env.NODE_ENV !== 'production' || getProvider() === 'none') return;
+  sendPasswordChangedEmail(user).catch(err =>
+    console.error('❌ Password-changed email failed:', err.message));
+};
+
+module.exports = { notifyPasswordChanged, sendPasswordChangedEmail, parseFrom, getProvider, sendEmail, sendVerificationEmail, sendPasswordResetEmail };

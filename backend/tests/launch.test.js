@@ -28,6 +28,7 @@ Transaction.find = () => lean(rows);
 Notification.find = () => lean([{ type: 'broadcast', readBy: [me, other], replies: [{ userId: me, message: 'mine' }, { userId: other, message: 'secret' }] }]);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json());
 require('../middleware/rateLimits')(app);
 app.use('/api/auth', require('../routes/auth'));
@@ -37,10 +38,10 @@ let base, server;
 test.before(() => new Promise(done => { server = app.listen(0, () => { base = `http://127.0.0.1:${server.address().port}`; done(); }); }));
 test.after(() => server.close());
 
-const call = async (method, url, body) => {
+const call = async (method, url, body, extra = {}) => {
   const res = await fetch(base + url, {
     method,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + jwt.sign({ id: me }, 'test-secret') },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + jwt.sign({ id: me }, 'test-secret'), ...extra },
     body: body && JSON.stringify(body),
   });
   return { status: res.status, ...(await res.json()) };
@@ -78,7 +79,7 @@ test('6: change password works', async () => {
 
 test('login attempts are still limited', async () => {
   let last;
-  for (let i = 0; i < 25; i++) last = await call('POST', '/api/auth/login', {});
+  for (let i = 0; i < 25; i++) last = await call('POST', '/api/auth/login', {}, { 'X-Forwarded-For': '9.9.9.9' });
   assert.strictEqual(last.status, 429);
 });
 
@@ -139,4 +140,31 @@ test('EMAIL_FROM works with or without a display name', () => {
   process.env.EMAIL_FROM = '"Acme, Inc" <a@b.com>';
   assert.deepStrictEqual(parseFrom(), { name: 'Acme, Inc', email: 'a@b.com' });
   if (keep === undefined) delete process.env.EMAIL_FROM; else process.env.EMAIL_FROM = keep;
+});
+
+// ── Password-changed notice ──
+test('changing the password emails the owner (and never breaks the request)', async () => {
+  const keep = { ...process.env }, realFetch = global.fetch, sent = [];
+  for (const k of ['BREVO_API_KEY', 'SMTP_HOST']) delete process.env[k];
+  process.env.NODE_ENV = 'production'; process.env.RESEND_API_KEY = 'rk';
+  process.env.EMAIL_FROM = 'SME Record <noreply@example.com>'; process.env.CLIENT_URL = 'https://app.example.com';
+  const prevFind = User.findById;
+  User.findById = () => ({
+    lean: async () => ({ _id: me }),
+    select: async () => ({ fullName: 'Ada <b>', email: 'ada@example.com', comparePassword: async () => true, save: async () => {} }),
+  });
+  global.fetch = async (url, o) => { if (String(url).includes('resend')) sent.push(JSON.parse(o.body)); return realFetch(url, o); };
+  // the app's own calls go to localhost; only Resend calls are captured and faked
+  const fake = global.fetch; global.fetch = async (u, o) => String(u).includes('resend') ? (sent.push(JSON.parse(o.body)), { ok: false, status: 500, text: async () => 'boom' }) : realFetch(u, o);
+  const r = await call('PUT', '/api/auth/me/password', { currentPassword: 'x', newPassword: 'new-password' });
+  await new Promise(r => setTimeout(r, 50));
+  global.fetch = realFetch; User.findById = prevFind;
+  for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k];
+  for (const k of Object.keys(keep)) process.env[k] = keep[k];
+  assert.strictEqual(r.status, 200);                       // still succeeds although the email failed
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0].to[0], 'ada@example.com');
+  assert.match(sent[0].subject, /password was changed/);
+  assert.ok(!sent[0].html.includes('<b>'));                // name is escaped
+  assert.match(sent[0].html, /forgot-password\.html/);
 });

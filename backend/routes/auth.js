@@ -15,6 +15,7 @@ const { protect } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const { notifyPasswordChanged } = require('../utils/mailer');
 
 // A user only ever receives their own replies and read status
 const forUser = (notif, userId) => {
@@ -103,6 +104,7 @@ router.put('/me/password',
       // The pre-save hook in User.js hashes this automatically
       user.passwordHash = req.body.newPassword;
       await user.save();
+      notifyPasswordChanged(user);
 
       return res.json({ success: true, message: 'Password changed successfully' });
     } catch (e) {

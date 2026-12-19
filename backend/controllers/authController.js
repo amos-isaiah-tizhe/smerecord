@@ -11,7 +11,7 @@
 const User         = require('../models/User');
 const RecordBook   = require('../models/RecordBook');
 const { generateToken, generateSecureToken, successResponse, errorResponse, escapeRegex } = require('../utils/helpers');
-const { sendVerificationEmail, sendPasswordResetEmail } = require('../utils/mailer');
+const { sendVerificationEmail, sendPasswordResetEmail, notifyPasswordChanged } = require('../utils/mailer');
 
 // ─────────────────────────────────────────
 // REGISTER
@@ -282,6 +282,7 @@ const resetPassword = async (req, res) => {
     user.resetPasswordToken  = undefined;
     user.resetPasswordExpiry = undefined;
     await user.save();
+    notifyPasswordChanged(user);
 
     return successResponse(res, null, 'Password reset successful. You can now log in.');
 
