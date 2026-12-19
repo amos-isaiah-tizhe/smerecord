@@ -147,3 +147,8 @@ What was already solid and left untouched:
 ## 7. License
 
 Proprietary © OneXportal. All rights reserved.
+
+git status
+git add .
+git commit -m "fix: correct Turnstile secret key variable in verification middleware"
+git push

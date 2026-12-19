@@ -16,7 +16,7 @@ module.exports = async function verifyTurnstile(req, res, next) {
     }
 
     const form = new URLSearchParams();
-    form.append('secret', process.env.TURNSTILE_SECRET_KEY);
+    form.append('secret', process.env.TURNSTILE_SITE_KEY);
     form.append('response', token);
     form.append('remoteip', req.ip);
 
