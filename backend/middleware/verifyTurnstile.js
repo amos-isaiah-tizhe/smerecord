@@ -15,8 +15,15 @@ module.exports = async function verifyTurnstile(req, res, next) {
       return res.status(400).json({ success: false, message: 'Please complete the bot check.' });
     }
 
+    // Strip spaces, new lines and stray quotes that sneak in when pasting
+    const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
+    if (!secret) {
+      console.error('[Turnstile] TURNSTILE_SECRET_KEY is not set on this server');
+      return res.status(500).json({ success: false, message: 'Bot verification is not configured' });
+    }
+
     const form = new URLSearchParams();
-    form.append('secret', process.env.TURNSTILE_SITE_KEY);
+    form.append('secret', secret);
     form.append('response', token);
     form.append('remoteip', req.ip);
 
@@ -24,7 +31,7 @@ module.exports = async function verifyTurnstile(req, res, next) {
     const data = await r.json();
 
     if (!data.success) {
-      console.warn('[Turnstile] failed:', data['error-codes']);
+      console.warn('[Turnstile] failed:', data['error-codes'], `(secret length ${secret.length}, starts ${secret.slice(0, 6)}…)`);
       return res.status(403).json({ success: false, message: 'Bot check failed. Please try again.' });
     }
 
