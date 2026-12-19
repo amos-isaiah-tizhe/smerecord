@@ -369,7 +369,7 @@ SMTP_SERVER=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USER=your-email@gmail.com
 SMTP_PASSWORD=your-app-password
-FROM_EMAIL=noreply@smerecord.com
+FROM_EMAIL=noreply@onexportalhq.com
 
 # Cloudflare Turnstile
 TURNSTILE_SECRET_KEY=your-turnstile-secret-key

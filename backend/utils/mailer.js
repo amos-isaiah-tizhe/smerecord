@@ -26,7 +26,12 @@ const getProvider = () => {
   return 'none';
 };
 
-const fromAddress = () => process.env.EMAIL_FROM || 'noreply@smerecord.com';
+// EMAIL_FROM may be "me@example.com" or "Name <me@example.com>"
+const parseFrom = () => {
+  const raw = (process.env.EMAIL_FROM || 'noreply@onexportalhq.com').trim();
+  const m = raw.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  return { name: (m && m[1]) || BRAND.name, email: (m ? m[2] : raw).trim() };
+};
 
 const postJson = async (url, headers, payload, name) => {
   const res = await fetch(url, {
@@ -59,17 +64,17 @@ const sendEmail = async ({ to, subject, html, text }) => {
   if (provider === 'brevo') {
     return postJson('https://api.brevo.com/v3/smtp/email',
       { 'api-key': process.env.BREVO_API_KEY },
-      { sender: { name: BRAND.name, email: fromAddress() }, to: [{ email: to }], subject, htmlContent: html, textContent: plain },
+      { sender: parseFrom(), to: [{ email: to }], subject, htmlContent: html, textContent: plain },
       'Brevo');
   }
   if (provider === 'resend') {
     return postJson('https://api.resend.com/emails',
       { Authorization: 'Bearer ' + process.env.RESEND_API_KEY },
-      { from: `${BRAND.name} <${fromAddress()}>`, to: [to], subject, html, text: plain },
+      { from: `${parseFrom().name} <${parseFrom().email}>`, to: [to], subject, html, text: plain },
       'Resend');
   }
   if (provider === 'smtp') {
-    await createTransporter().sendMail({ from: `"${BRAND.name}" <${fromAddress()}>`, to, subject, html, text: plain });
+    await createTransporter().sendMail({ from: `"${parseFrom().name}" <${parseFrom().email}>`, to, subject, html, text: plain });
     return;
   }
   throw new Error('No email provider is configured (set BREVO_API_KEY, RESEND_API_KEY or SMTP_HOST)');
@@ -230,4 +235,4 @@ const sendPasswordResetEmail = async (user, token) => {
   });
 };
 
-module.exports = { getProvider, sendEmail, sendVerificationEmail, sendPasswordResetEmail };
+module.exports = { parseFrom, getProvider, sendEmail, sendVerificationEmail, sendPasswordResetEmail };

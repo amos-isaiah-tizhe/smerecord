@@ -128,3 +128,15 @@ test('Brevo and Resend requests are shaped correctly', async () => {
   assert.strictEqual(JSON.parse(calls[0].opts.body).to[0].email, 'u@x.com');
   assert.match(calls[1].url, /api\.resend\.com/); assert.strictEqual(calls[1].opts.headers.Authorization, 'Bearer rk');
 });
+
+test('EMAIL_FROM works with or without a display name', () => {
+  const { parseFrom } = require('../utils/mailer');
+  const keep = process.env.EMAIL_FROM;
+  process.env.EMAIL_FROM = 'SME Record <hello@example.com>';
+  assert.deepStrictEqual(parseFrom(), { name: 'SME Record', email: 'hello@example.com' });
+  process.env.EMAIL_FROM = 'hello@example.com';
+  assert.strictEqual(parseFrom().email, 'hello@example.com');
+  process.env.EMAIL_FROM = '"Acme, Inc" <a@b.com>';
+  assert.deepStrictEqual(parseFrom(), { name: 'Acme, Inc', email: 'a@b.com' });
+  if (keep === undefined) delete process.env.EMAIL_FROM; else process.env.EMAIL_FROM = keep;
+});

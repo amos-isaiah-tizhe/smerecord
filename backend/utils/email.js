@@ -23,7 +23,7 @@ const createTransporter = () => {
 const sendEmail = async ({ to, subject, html, text }) => {
   const transporter = createTransporter();
   await transporter.sendMail({
-    from:    `"SME Record" <${process.env.EMAIL_FROM || 'noreply@smerecord.com'}>`,
+    from:    `"SME Record" <${process.env.EMAIL_FROM || 'noreply@onexportalhq.com'}>`,
     to, subject, html,
     text:    text || html.replace(/<[^>]+>/g, '')
   });
