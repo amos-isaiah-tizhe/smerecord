@@ -8,7 +8,7 @@ const nodemailer = require('nodemailer');
 
 const BRAND = {
   name:     'SME Record',
-  support:  process.env.SUPPORT_EMAIL || 'support@smerecord.com',
+  support:  process.env.SUPPORT_EMAIL || 'support@onexportalhq.com',
   primary:  '#6d28d9',   // purple
   bgOuter:  '#f3f4f6',
   bgCard:   '#ffffff',

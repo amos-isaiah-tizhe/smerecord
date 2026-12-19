@@ -26,7 +26,7 @@ const PlatformSettingsSchema = new mongoose.Schema(
 
     supportEmail: {
       type:    String,
-      default: 'support@smerecord.com'
+      default: 'support@onexportalhq.com'
     },
 
     defaultCurrency: {
