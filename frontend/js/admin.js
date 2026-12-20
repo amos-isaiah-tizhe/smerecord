@@ -30,6 +30,10 @@ try { if (window.Chart) Chart.defaults.devicePixelRatio = window.devicePixelRati
 
 const getUsers = () => _users;
 const getTxs = () => _txs;
+
+// The server sends each transaction's owner as an object, older code expected a plain id
+const txUserId = t => String((t.userId && t.userId._id) || t.userId || '');
+const txOwner = t => (t.userId && typeof t.userId === 'object') ? t.userId : _users.find(u => String(u._id || u.id) === txUserId(t));
 const getNotifs = () => _notifs;
 const getActivity = () => _activity;
 const getSettings = () => _settings;
@@ -606,7 +610,7 @@ function openUserDetail(userId) {
   const u = _users.find(u => (u._id || u.id) === userId);
   if (!u) return;
 
-  const txs = _txs.filter(t => t.userId === userId);
+  const txs = _txs.filter(t => txUserId(t) === String(userId));
   const income = txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const expense = txs.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const status = u.isSuspended ? 'suspended' : 'active';
@@ -657,7 +661,7 @@ function openUserDetail(userId) {
     <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--surface-3);font-size:12px;">
       <div>
         <div style="font-weight:600;">${escapeHtml(t.category) || 'Uncategorized'}</div>
-        <div style="color:var(--ink-soft);">${fmtDate(t.date)} · ${cap(t.method || 'cash')}</div>
+        <div style="color:var(--ink-soft);">${fmtDate(t.date)} · ${cap(t.paymentMethod || t.method || 'cash')}</div>
       </div>
       <div style="font-weight:700;color:${t.type === 'income' ? 'var(--green)' : 'var(--red)'};">
         ${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}
@@ -701,7 +705,7 @@ async function deleteUser(userId) {
   const res = await Admin.deleteUser(userId);
   if (res?.success) {
     _users = _users.filter(u => (u._id || u.id) !== userId);
-    _txs = _txs.filter(t => t.userId !== userId);
+    _txs = _txs.filter(t => txUserId(t) !== String(userId));
     toast('User deleted', 'info');
     closeUserDetail();
     renderUsersTable();
@@ -717,7 +721,7 @@ async function resetUserData(userId) {
   if (!confirm(`Reset all data for "${user.fullName}"?\n\nTransactions, books and categories will be deleted.`)) return;
   const res = await Admin.resetUser(userId);
   if (res?.success) {
-    _txs = _txs.filter(t => t.userId !== userId);
+    _txs = _txs.filter(t => txUserId(t) !== String(userId));
     toast(`Data reset for ${user.fullName}`, 'info');
     openUserDetail(userId);
   } else {
@@ -1033,14 +1037,14 @@ function renderAdminTxTable() {
   const to = document.getElementById('filterTxTo').value;
 
   if (type) txs = txs.filter(t => t.type === type);
-  if (method) txs = txs.filter(t => t.method === method);
-  if (from) txs = txs.filter(t => t.date >= from);
-  if (to) txs = txs.filter(t => t.date <= to);
+  if (method) txs = txs.filter(t => (t.paymentMethod || t.method) === method);
+  if (from) txs = txs.filter(t => String(t.date).slice(0, 10) >= from);
+  if (to) txs = txs.filter(t => String(t.date).slice(0, 10) <= to);
   if (search) {
     txs = txs.filter(t => {
-      const u = users.find(u => (u._id || u.id) === t.userId);
+      const u = txOwner(t);
       return (u?.fullName || '').toLowerCase().includes(search) ||
-        (t.desc || '').toLowerCase().includes(search) ||
+        (t.description || t.desc || '').toLowerCase().includes(search) ||
         (u?.businessName || '').toLowerCase().includes(search);
     });
   }
@@ -1059,7 +1063,7 @@ function renderAdminTxTable() {
   }
 
   tbody.innerHTML = paged.map(t => {
-    const u = users.find(u => u.id === t.userId);
+    const u = txOwner(t);
     return `
     <tr>
       <td style="font-size:12px;">${fmtDate(t.date)}</td>
@@ -1069,7 +1073,7 @@ function renderAdminTxTable() {
       <td style="font-size:12px;color:var(--ink-soft);">${escapeHtml(u?.businessName) || '—'}</td>
       <td><span class="pill ${t.type}">${t.type}</span></td>
       <td style="font-size:12px;">${escapeHtml(t.category) || '—'}</td>
-      <td style="font-size:12px;">${cap(t.method || 'cash')}</td>
+      <td style="font-size:12px;">${cap(t.paymentMethod || t.method || 'cash')}</td>
       <td style="font-weight:700;color:${t.type === 'income' ? 'var(--green)' : 'var(--red)'};">
         ${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}
       </td>
@@ -1089,8 +1093,8 @@ function exportTxCSV() {
 
   const headers = ['Date', 'User', 'Business', 'Type', 'Category', 'Method', 'Amount', 'Description'];
   const rows = txs.map(t => {
-    const u = users.find(u => (u._id || u.id) === t.userId);
-    return [t.date, u?.fullName || '', u?.businessName || '', t.type, t.category || '', t.method || '', t.amount, (t.description || t.desc || '').replace(/,/g, ';')];
+    const u = txOwner(t);
+    return [String(t.date).slice(0, 10), u?.fullName || '', u?.businessName || '', t.type, t.category || '', t.paymentMethod || t.method || '', t.amount, (t.description || t.desc || '').replace(/,/g, ';')];
   });
 
   const csv = [headers, ...rows].map(r => r.join(',')).join('\n');

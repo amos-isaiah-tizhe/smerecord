@@ -221,13 +221,20 @@ const updateTransaction = async (req, res) => {
 // ─────────────────────────────────────────
 const deleteTransaction = async (req, res) => {
   try {
-    const tx = await Transaction.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user._id },
-      { isDeleted: true },
-      { new: true }
-    );
-
+    const tx = await Transaction.findOne({ _id: req.params.id, userId: req.user._id, isDeleted: false });
     if (!tx) return errorResponse(res, 'Transaction not found', 404);
+
+    // Same 24-hour rule as editing, otherwise delete-and-re-enter would get around the lock
+    if (!isEditable(tx)) {
+      return res.status(403).json({
+        success: false,
+        code: 'EDIT_WINDOW_CLOSED',
+        message: 'This transaction can no longer be deleted. Records are read-only 24 hours after they are saved.'
+      });
+    }
+
+    tx.isDeleted = true;
+    await tx.save();
 
     // Bust the books cache — totals have changed
     invalidateBooksCache(String(req.user._id));
@@ -270,8 +277,8 @@ const buildSummaryPipeline = ({ userId, bookId, from, now = new Date() }) => {
         { $group: { _id: { type: '$type', method: '$paymentMethod' }, total: { $sum: '$amount' }, count: { $sum: 1 } } },
       ],
       categories: [
-        { $match: { ...period, type: 'expense' } },
-        { $group: { _id: '$category', total: { $sum: '$amount' } } },
+        { $match: period },
+        { $group: { _id: { type: '$type', category: '$category' }, total: { $sum: '$amount' } } },
         { $sort: { total: -1 } },
       ],
       allTime: [
@@ -293,6 +300,7 @@ const formatSummary = (facet, now = new Date(), opening = { cash: 0, bank: 0 }) 
     totals: { income: 0, expense: 0, incomeCount: 0, expenseCount: 0, cash: 0 },
     byMethod: { cash: { income: 0, expense: 0 }, bank: { income: 0, expense: 0 } },
     expenseByCategory: [],
+    incomeByCategory: [],
     monthly: [],
     balances: {},
   };
@@ -313,7 +321,10 @@ const formatSummary = (facet, now = new Date(), opening = { cash: 0, bank: 0 }) 
   };
   for (const k of ['income', 'expense', 'cash']) out.totals[k] = round2(out.totals[k]);
   for (const m of ['cash', 'bank']) for (const t of ['income', 'expense']) out.byMethod[m][t] = round2(out.byMethod[m][t]);
-  out.expenseByCategory = (facet.categories || []).map(c => ({ category: c._id || 'Other', total: round2(c.total) }));
+  for (const c of facet.categories || []) {
+    const list = c._id.type === 'income' ? out.incomeByCategory : out.expenseByCategory;
+    list.push({ category: c._id.category || 'Other', total: round2(c.total) });
+  }
   const found = {};
   for (const g of facet.monthly || []) found[`${g._id.y}-${g._id.m}-${g._id.type}`] = g.total;
   for (let i = 5; i >= 0; i--) {

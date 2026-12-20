@@ -146,3 +146,31 @@ test('edit window: allowed inside 24 hours, locked after, owner only, bad input 
   t = makeTx(1); r = await edit(t, { bookId: 'other-book', userId: 'hacker' });
   assert.strictEqual(t.bookId, undefined); assert.strictEqual(t.userId, 'u1');   // cannot move or reassign a record
 });
+
+// ── 24-hour delete window ──
+const del = async (t, user = 'u1') => {
+  Transaction.findOne = async f => (f.userId === t.userId && f._id === 't1' && f.isDeleted === false ? t : null);
+  const r = res(); await tx.deleteTransaction({ params: { id: 't1' }, user: { _id: user } }, r); return r;
+};
+
+test('delete window: allowed inside 24 hours, locked after, owner only', async () => {
+  let t = makeTx(2); let r = await del(t);
+  assert.strictEqual(r.j.success, true); assert.strictEqual(t.isDeleted, true); assert.strictEqual(t.saved, true);
+
+  t = makeTx(30); r = await del(t);
+  assert.strictEqual(r.c, 403); assert.strictEqual(r.j.code, 'EDIT_WINDOW_CLOSED');
+  assert.ok(!t.isDeleted && !t.saved);                      // nothing changed
+
+  t = makeTx(2); r = await del(t, 'someone-else'); assert.strictEqual(r.c, 404);
+});
+
+test('transaction lists tell the screen which records are still editable', async () => {
+  const now = Date.now();
+  const rows = [{ createdAt: new Date(now - 3600e3), updatedAt: new Date(now - 3600e3) }, { createdAt: new Date(now - 40 * 3600e3), updatedAt: new Date(now - 3600e3) }];
+  Transaction.find = () => ({ sort() { return this; }, skip() { return this; }, limit() { return this; }, lean: async () => rows });
+  Transaction.countDocuments = async () => 2;
+  const r = res(); await tx.getTransactions({ query: { bookId: 'b' }, user: { _id: 'u1' } }, r);
+  const [fresh, old] = r.j.data.transactions;
+  assert.deepStrictEqual([fresh.editable, old.editable], [true, false]);
+  assert.strictEqual(old.edited, true);                     // updated well after it was created
+});

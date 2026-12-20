@@ -73,3 +73,12 @@ test('with no opening balance given, balances start from zero', () => {
   const s = formatSummary({ allTime: [{ _id: { type: 'expense', method: 'cash' }, total: 40 }] }, now);
   assert.strictEqual(s.balances.cash, -40);      // negative = an opening balance is probably missing
 });
+
+test('category breakdown covers income as well as expenses', { skip: !mingo }, () => {
+  const rows = [row('income', 700, '2026-12-02', 'cash', 'Sales'), row('income', 300, '2026-12-03', 'bank', 'Services'),
+                row('expense', 120, '2026-12-04', 'cash', 'Transport'), row('income', 50, '2026-12-05', 'cash', 'Sales')];
+  const [facet] = new mingo.Aggregator(buildSummaryPipeline({ userId: U, bookId: B, now })).run(rows);
+  const s = formatSummary(facet, now);
+  assert.deepStrictEqual(s.incomeByCategory, [{ category: 'Sales', total: 750 }, { category: 'Services', total: 300 }]);
+  assert.deepStrictEqual(s.expenseByCategory, [{ category: 'Transport', total: 120 }]);
+});

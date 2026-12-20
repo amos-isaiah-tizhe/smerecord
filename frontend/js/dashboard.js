@@ -23,7 +23,7 @@ let _books = [];
 let _summary = null;           // totals calculated by the server
 let _txList = [];              // transactions shown on the Transactions page
 let _txPage = 1, _txTotal = 0;
-let _dashSeq = 0, _txSeq = 0, _searchTimer = null;
+let _dashSeq = 0, _txSeq = 0, _searchTimer = null, _searchTyped = false;
 let monthlyChartInst = null, methodChartInst = null;
 let _categories = [];
 let _notifications = [];
@@ -49,6 +49,16 @@ async function init() {
   if (!session) return;
   session.userId = session._id || session.id;
   currency = localStorage.getItem('sme_currency') || '₦';
+
+  // Browsers sometimes fill the first text box before a password form with the saved login name.
+  // Keep the search box read-only until the user clicks it, and only search what they typed themselves.
+  const searchBox = document.getElementById('globalSearch');
+  if (searchBox) {
+    searchBox.value = '';
+    searchBox.readOnly = true;
+    searchBox.addEventListener('focus', () => { searchBox.readOnly = false; });
+    ['keydown', 'paste'].forEach(ev => searchBox.addEventListener(ev, () => { _searchTyped = true; }));
+  }
 
   const el_sidebarName = document.getElementById('sidebarName');
   const el_sidebarBiz = document.getElementById('sidebarBiz');
@@ -833,7 +843,7 @@ async function saveTx(type) {
 function currentTxFilters() {
   const val = id => document.getElementById(id)?.value || '';
   const f = { type: val('filterType'), paymentMethod: val('filterMethod'), category: val('filterCategory'),
-              from: val('filterFrom'), to: val('filterTo'), search: val('globalSearch').trim() };
+              from: val('filterFrom'), to: val('filterTo'), search: _searchTyped ? val('globalSearch').trim() : '' };
   return Object.fromEntries(Object.entries(f).filter(([, v]) => v));
 }
 
@@ -871,11 +881,9 @@ async function fetchTxPage(append) {
       <td>
         <div class="action-btns">
           ${t.editable
-            ? `<button class="action-btn" data-action="openEditTx" data-tx-id="${t._id || t.id}" title="Edit (open for 24 hours after saving)"><i class="fa-solid fa-pen"></i></button>`
-            : `<span class="action-btn" style="opacity:.4; cursor:default;" title="Read-only: records can be edited for 24 hours after they are saved"><i class="fa-solid fa-lock"></i></span>`}
-          <button class="action-btn del" data-action="deleteTx" data-tx-id="${t._id || t.id}" title="Delete">
-            <i class="fa-solid fa-trash"></i>
-          </button>
+            ? `<button class="action-btn" data-action="openEditTx" data-tx-id="${t._id || t.id}" title="Edit (open for 24 hours after saving)"><i class="fa-solid fa-pen"></i></button>
+               <button class="action-btn del" data-action="deleteTx" data-tx-id="${t._id || t.id}" title="Delete (open for 24 hours after saving)"><i class="fa-solid fa-trash"></i></button>`
+            : `<span class="action-btn" style="opacity:.4; cursor:default;" title="Read-only: records can be edited or deleted for 24 hours after they are saved"><i class="fa-solid fa-lock"></i></span>`}
         </div>
       </td>
     </tr>`).join('');
@@ -966,6 +974,7 @@ async function deleteTx(id) {
     toast('Transaction deleted', 'info');
   } else {
     toast(res?.message || 'Failed to delete', 'error');
+    if (res?.code === 'EDIT_WINDOW_CLOSED') renderTransactionsPage();
   }
 }
 
@@ -1170,20 +1179,25 @@ async function renderReports() {
     options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
   });
 
-  const totalExp = sum.totals.expense;
-  const container = document.getElementById('categoryBreakdown');
-  container.innerHTML = sum.expenseByCategory.map(({ category: cat, total: amt }) => {
-    const pct = totalExp ? Math.round(amt / totalExp * 100) : 0;
-    return `
+  // Two lists: where the money came from, and where it went
+  const section = (title, color, rows, total, empty) => `
+    <div style="grid-column:1/-1; font-size:13px; font-weight:700; color:${color}; margin-top:6px;">${title}</div>
+    ${rows.map(({ category: cat, total: amt }) => {
+      const pct = total ? Math.round(amt / total * 100) : 0;
+      return `
     <div style="background:var(--surface-2); border-radius:10px; padding:14px; border:1px solid var(--border);">
       <div style="font-size:13px; font-weight:600; color:var(--text); margin-bottom:6px;">${escapeHTML(cat)}</div>
-      <div style="font-size:16px; font-weight:700; color:var(--red);">${fmt(amt)}</div>
+      <div style="font-size:16px; font-weight:700; color:${color};">${fmt(amt)}</div>
       <div style="background:var(--border); border-radius:20px; height:4px; margin-top:8px;">
-        <div style="background:var(--red); border-radius:20px; height:4px; width:${pct}%;"></div>
+        <div style="background:${color}; border-radius:20px; height:4px; width:${pct}%;"></div>
       </div>
-      <div style="font-size:11px; color:var(--text-sec); margin-top:4px;">${pct}% of expenses</div>
+      <div style="font-size:11px; color:var(--text-sec); margin-top:4px;">${pct}% of ${title.toLowerCase().includes('income') ? 'income' : 'expenses'}</div>
     </div>`;
-  }).join('') || '<div style="color:var(--text-sec); font-size:13px;">No expense data yet.</div>';
+    }).join('') || `<div style="grid-column:1/-1; color:var(--text-sec); font-size:13px;">${empty}</div>`}`;
+
+  document.getElementById('categoryBreakdown').innerHTML =
+    section('Income by category', 'var(--primary)', sum.incomeByCategory || [], sum.totals.income, 'No income data yet.') +
+    section('Expenses by category', 'var(--red)', sum.expenseByCategory || [], sum.totals.expense, 'No expense data yet.');
 }
 
 // ══════════════════════════════════════════════════════

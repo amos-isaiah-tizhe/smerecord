@@ -98,7 +98,7 @@
       <div class="topbar-search">
         <i class="fa-solid fa-magnifying-glass"></i>
         <label for="globalSearch" class="sr-only">Search users and transactions</label>
-        <input type="text" placeholder="Search users, transactions..." id="globalSearch" />
+        <input type="text" placeholder="Search users, transactions..." id="globalSearch" name="admin-search" autocomplete="off" />
       </div>
 
       <button class="icon-btn" id="notificationsBtn" title="Notifications" aria-label="Notifications">
@@ -325,7 +325,7 @@
               <option value="bank">Bank</option>
             </select>
             <label for="searchTx" class="sr-only">Search transactions</label>
-            <input type="text" id="searchTx" placeholder="Search user or description..." style="min-width:200px;" />
+            <input type="text" id="searchTx" name="admin-tx-search" autocomplete="off" placeholder="Search user or description..." style="min-width:200px;" />
             <label for="filterTxFrom" class="sr-only">From date</label>
             <input type="date" id="filterTxFrom" />
             <label for="filterTxTo" class="sr-only">To date</label>
@@ -486,7 +486,7 @@
               </div>
               <div class="form-group full">
                 <label for="settingSupportEmail">Support Email</label>
-                <input type="email" id="settingSupportEmail" placeholder="support@onexportalhq.com" />
+                <input type="email" id="settingSupportEmail" placeholder="support@smerecord.com" />
               </div>
             </div>
             <button class="btn btn-purple" style="margin-top:14px;" id="savePlatformSettingsBtn">
