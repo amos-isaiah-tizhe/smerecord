@@ -7,6 +7,7 @@
 
 const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
+const RecordBook = require('../models/RecordBook');
 const { successResponse, errorResponse, escapeRegex } = require('../utils/helpers');
 
 // Import the books cache invalidator so that when a transaction is created,
@@ -114,8 +115,16 @@ const getTransactions = async (req, res) => {
       Transaction.countDocuments(filter)
     ]);
 
+    // The server decides what is still editable, so a wrong phone clock cannot unlock a record
+    const now = Date.now();
+    const withFlags = transactions.map(t => ({
+      ...t,
+      editable: isEditable(t, now),
+      edited: new Date(t.updatedAt) - new Date(t.createdAt) > 60 * 1000
+    }));
+
     return successResponse(res, {
-      transactions,
+      transactions: withFlags,
       pagination: {
         total,
         page:       parseInt(page),
@@ -154,6 +163,10 @@ const getTransaction = async (req, res) => {
 // UPDATE TRANSACTION
 // PUT /api/transactions/:id
 // ─────────────────────────────────────────
+// A transaction can be corrected for 24 hours after it was recorded, then it is read-only.
+const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const isEditable = (tx, now = Date.now()) => now - new Date(tx.createdAt).getTime() < EDIT_WINDOW_MS;
+
 const updateTransaction = async (req, res) => {
   try {
     const allowedFields = [
@@ -162,27 +175,40 @@ const updateTransaction = async (req, res) => {
       'date', 'referenceNumber', 'tags'
     ];
 
-    // Only update the fields that were sent
     const updates = {};
     allowedFields.forEach(field => {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     });
 
-    if (updates.amount) updates.amount = parseFloat(updates.amount);
-    if (updates.date)   updates.date   = new Date(updates.date);
+    if (updates.amount !== undefined) {
+      updates.amount = parseFloat(updates.amount);
+      if (!(updates.amount > 0)) return errorResponse(res, 'Please enter a valid amount', 400);
+    }
+    if (updates.date !== undefined) {
+      updates.date = new Date(updates.date);
+      if (isNaN(updates.date.getTime())) return errorResponse(res, 'Please enter a valid date', 400);
+    }
+    if (updates.type !== undefined && !['income', 'expense'].includes(updates.type)) {
+      return errorResponse(res, 'Invalid transaction type', 400);
+    }
 
-    const tx = await Transaction.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user._id },
-      updates,
-      { new: true, runValidators: true }
-    );
-
+    const tx = await Transaction.findOne({ _id: req.params.id, userId: req.user._id, isDeleted: false });
     if (!tx) return errorResponse(res, 'Transaction not found', 404);
 
-    // Bust the books cache — totals may have changed
+    if (!isEditable(tx)) {
+      return res.status(403).json({
+        success: false,
+        code: 'EDIT_WINDOW_CLOSED',
+        message: 'This transaction can no longer be edited. Records are read-only 24 hours after they are saved.'
+      });
+    }
+
+    tx.set(updates);
+    await tx.save();
+
     invalidateBooksCache(String(req.user._id));
 
-    return successResponse(res, { transaction: tx }, 'Transaction updated');
+    return successResponse(res, { transaction: { ...tx.toObject(), editable: true, edited: true } }, 'Transaction updated');
 
   } catch (error) {
     return errorResponse(res, error.message, 500);
@@ -248,6 +274,9 @@ const buildSummaryPipeline = ({ userId, bookId, from, now = new Date() }) => {
         { $group: { _id: '$category', total: { $sum: '$amount' } } },
         { $sort: { total: -1 } },
       ],
+      allTime: [
+        { $group: { _id: { type: '$type', method: '$paymentMethod' }, total: { $sum: '$amount' } } },
+      ],
       monthly: [
         { $match: { date: { $gte: monthsStart } } },
         { $group: { _id: { y: { $year: '$date' }, m: { $month: '$date' }, type: '$type' }, total: { $sum: '$amount' } } },
@@ -256,21 +285,32 @@ const buildSummaryPipeline = ({ userId, bookId, from, now = new Date() }) => {
   ];
 };
 
-const formatSummary = (facet, now = new Date()) => {
+// Physical cash vs money held in accounts (bank, POS, mobile money, cheques)
+const bucketOf = method => (!method || method === 'cash' || method === 'other') ? 'cash' : 'bank';
+
+const formatSummary = (facet, now = new Date(), opening = { cash: 0, bank: 0 }) => {
   const out = {
     totals: { income: 0, expense: 0, incomeCount: 0, expenseCount: 0, cash: 0 },
     byMethod: { cash: { income: 0, expense: 0 }, bank: { income: 0, expense: 0 } },
     expenseByCategory: [],
     monthly: [],
+    balances: {},
   };
   for (const g of facet.totals || []) {
     const { type, method } = g._id;
     out.totals[type] += g.total;
     out.totals[type + 'Count'] += g.count;
-    const m = method === 'bank' ? 'bank' : 'cash';
-    out.byMethod[m][type] += g.total;
+    out.byMethod[bucketOf(method)][type] += g.total;
   }
   out.totals.cash = out.byMethod.cash.income - out.byMethod.cash.expense;
+
+  // Money on hand right now: opening balance plus everything ever recorded
+  const held = { cash: opening.cash || 0, bank: opening.bank || 0 };
+  for (const g of facet.allTime || []) held[bucketOf(g._id.method)] += g._id.type === 'income' ? g.total : -g.total;
+  out.balances = {
+    cash: round2(held.cash), bank: round2(held.bank), total: round2(held.cash + held.bank),
+    opening: { cash: round2(opening.cash || 0), bank: round2(opening.bank || 0) },
+  };
   for (const k of ['income', 'expense', 'cash']) out.totals[k] = round2(out.totals[k]);
   for (const m of ['cash', 'bank']) for (const t of ['income', 'expense']) out.byMethod[m][t] = round2(out.byMethod[m][t]);
   out.expenseByCategory = (facet.categories || []).map(c => ({ category: c._id || 'Other', total: round2(c.total) }));
@@ -296,13 +336,22 @@ const getSummary = async (req, res) => {
       from: from ? new Date(from) : undefined,
     });
     const [facet] = await Transaction.aggregate(pipeline);
-    return successResponse(res, formatSummary(facet || {}));
+
+    // Opening balances come from the record book(s) being summarised
+    const books = await RecordBook.find(
+      bookId ? { _id: bookId, userId: req.user._id } : { userId: req.user._id, isArchived: false }
+    ).select('openingCash openingBank').lean();
+    const opening = books.reduce((a, b) => ({ cash: a.cash + (b.openingCash || 0), bank: a.bank + (b.openingBank || 0) }), { cash: 0, bank: 0 });
+
+    return successResponse(res, formatSummary(facet || {}, new Date(), opening));
   } catch (error) {
     return errorResponse(res, error.message, 500);
   }
 };
 
 module.exports = {
+  EDIT_WINDOW_MS,
+  isEditable,
   buildSummaryPipeline,
   formatSummary,
   getSummary,

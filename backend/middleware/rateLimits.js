@@ -15,5 +15,7 @@ module.exports = function applyRateLimits(app) {
     '/api/auth/login', '/api/auth/register', '/api/auth/resend-verification', '/api/auth/forgot-password',
     '/api/auth/reset-password', '/api/auth/me/password',
   ], mkLimit(20, 'Too many auth attempts.'));
+  // The register form checks names and emails as people type
+  app.use(['/api/auth/check-email', '/api/auth/check-business'], mkLimit(60, 'Too many checks. Please slow down.'));
   app.use('/api/admin/auth/login', mkLimit(10, 'Too many admin attempts.'));
 };

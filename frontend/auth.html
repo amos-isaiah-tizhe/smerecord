@@ -59,7 +59,7 @@
       </div>
 
       <div class="forgot-link"><a href="forgot-password.html">Forgot password?</a></div>
-      <div class="cf-turnstile" data-sitekey="0x4AAAAAADWvK13ju7apmSTP" data-callback="onLoginTurnstile"
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAADUaCGag1zuSTT_3" data-callback="onLoginTurnstile"
         data-theme="light"></div>
       <button class="btn-primary" id="loginBtn">
         Sign In
@@ -80,8 +80,9 @@
         <label for="regBusiness">Business Name</label>
         <div class="input-wrap">
           <i class="fa-solid fa-briefcase"></i>
-          <input type="text" id="regBusiness" placeholder="Name of your business" />
+          <input type="text" id="regBusiness" placeholder="Name of your business" autocomplete="organization" />
         </div>
+        <div class="field-hint" id="bizHint" aria-live="polite"></div>
       </div>
 
       <div class="form-group">
@@ -90,6 +91,7 @@
           <i class="fa-solid fa-envelope"></i>
           <input type="email" id="regEmail" placeholder="your-email@email.com" />
         </div>
+        <div class="field-hint" id="emailHint" aria-live="polite"></div>
       </div>
 
       <div class="form-group">
@@ -110,11 +112,23 @@
           <input type="password" id="regConfirm" placeholder="Repeat your password" />
         </div>
       </div>
-      <div class="cf-turnstile" data-sitekey="0x4AAAAAADWvK13ju7apmSTP" data-callback="onRegisterTurnstile"
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAADUaCGag1zuSTT_3" data-callback="onRegisterTurnstile"
         data-theme="light"></div>
       <button class="btn-primary" id="registerBtn">
         Create Account
       </button>
+    </div>
+
+    <!-- SHOWN AFTER REGISTERING: the account opens only after the email link is clicked -->
+    <div class="form-panel" id="registerDonePanel">
+      <div class="done-box">
+        <i class="fa-solid fa-envelope-open-text"></i>
+        <h3>Check your email</h3>
+        <p id="regDoneMsg">Check your email to verify your account.</p>
+        <p class="done-small">Can't see it? Look in your spam folder. The link works for 24 hours.</p>
+        <button class="btn-primary" id="resendBtn" type="button">Resend verification email</button>
+        <button class="link-btn" id="backToLoginBtn" type="button">Back to sign in</button>
+      </div>
     </div>
   </div>
   <script src="api.js"></script>

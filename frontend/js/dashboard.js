@@ -455,6 +455,7 @@ function renderBooksPage() {
   books.forEach(b => {
     const income = b.totalIncome || 0;
     const expense = b.totalExpense || 0;
+    const opening = (b.openingCash || 0) + (b.openingBank || 0);
     const id = b._id || b.id;
     html += `
     <div class="book-card" data-action="switchBook" data-book-id="${id}">
@@ -471,15 +472,48 @@ function renderBooksPage() {
           <div class="book-stat-lbl">Expenses</div>
         </div>
         <div class="book-stat">
-          <div class="book-stat-val">${fmt(income - expense)}</div>
+          <div class="book-stat-val">${fmt(opening + income - expense)}</div>
           <div class="book-stat-lbl">Balance</div>
         </div>
       </div>
+      <button class="action-btn" style="margin-top:10px; width:auto; padding:6px 10px;" data-action="openOpeningModal" data-book-id="${id}" title="Set the money you started with">
+        <i class="fa-solid fa-scale-balanced"></i> Opening balances
+      </button>
     </div>`;
   });
 
   const booksGrid = document.getElementById('booksGrid');
   if (booksGrid) booksGrid.innerHTML = html;
+}
+
+function openOpeningModal(id) {
+  const b = _books.find(x => String(x._id || x.id) === String(id));
+  if (!b) return;
+  document.getElementById('openingBookId').value = b._id || b.id;
+  document.getElementById('openingTitle').textContent = 'Opening Balances: ' + b.name;
+  document.getElementById('openingCash').value = b.openingCash || 0;
+  document.getElementById('openingBank').value = b.openingBank || 0;
+  openModal('openingModal');
+}
+
+async function saveOpening() {
+  const id = document.getElementById('openingBookId').value;
+  const openingCash = Number(document.getElementById('openingCash').value || 0);
+  const openingBank = Number(document.getElementById('openingBank').value || 0);
+  if (!(openingCash >= 0) || !(openingBank >= 0)) { toast('Opening balances must be zero or more', 'error'); return; }
+
+  const btn = document.getElementById('openingSaveBtn');
+  btn.disabled = true;
+  const res = await Books.update(id, { openingCash, openingBank });
+  btn.disabled = false;
+  if (!res?.success) { toast(res?.message || 'Could not save the opening balances', 'error'); return; }
+
+  const booksRes = await Books.list();
+  _books = booksRes?.data?.books || [];
+  closeModal('openingModal');
+  renderBooksPage();
+  refreshDashboard();
+  toast('Opening balances saved', 'success');
 }
 
 async function switchBook(bookId) {
@@ -494,6 +528,7 @@ async function switchBook(bookId) {
 function openBookModal() {
   const el_bookName = document.getElementById('bookName');
   if (el_bookName) el_bookName.value = '';
+  ['bookOpeningCash', 'bookOpeningBank'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   openModal('bookModal');
 }
 
@@ -514,9 +549,18 @@ async function saveBook() {
     return;
   }
 
+  const openingCash = document.getElementById('bookOpeningCash')?.value;
+  const openingBank = document.getElementById('bookOpeningBank')?.value;
+  if ((openingCash && Number(openingCash) < 0) || (openingBank && Number(openingBank) < 0)) {
+    toast('Opening balances cannot be negative', 'error');
+    return;
+  }
+
   const res = await Books.create({
     name,
-    currency: cur
+    currency: cur,
+    openingCash: openingCash || 0,
+    openingBank: openingBank || 0
   });
 
   if (res?.success) {
@@ -579,11 +623,15 @@ async function refreshDashboard() {
   set('dashIncome', fmt(t.income));
   set('dashExpense', fmt(t.expense));
   set('dashBalance', fmt(balance));
-  set('dashCash', fmt(Math.max(0, t.cash)));
+  // Money on hand now: opening balance + everything ever recorded (not just this period)
+  const bal = _summary.balances || { cash: 0, bank: 0, total: 0 };
+  set('dashCash', fmt(bal.cash));
   set('dashIncomeTx', t.incomeCount + ' transaction' + (t.incomeCount !== 1 ? 's' : ''));
   set('dashExpenseTx', t.expenseCount + ' transaction' + (t.expenseCount !== 1 ? 's' : ''));
   set('dashBalanceNote', balance >= 0 ? 'Profit' : 'Loss');
-  set('dashCashNote', 'Cash transactions only');
+  set('dashCashNote', bal.cash < 0
+    ? 'Negative: add your opening cash in Record Books'
+    : `Bank & digital: ${fmt(bal.bank)} · Total: ${fmt(bal.total)}`);
 
   renderRecentTx(recentRes?.data?.transactions || []);
   renderBarChart(_summary.monthly);
@@ -817,11 +865,14 @@ async function fetchTxPage(append) {
       <td><span class="type-badge ${t.type}">${t.type}</span></td>
       <td>${escapeHTML(t.category) || '—'}</td>
       <td>${escapeHTML(t.subCategory) || '—'}</td>
-      <td style="max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHTML(t.description || t.desc) || '—'}</td>
+      <td style="max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHTML(t.description || t.desc) || '—'}${t.edited ? ' <span title="This record was edited" style="font-size:10px; opacity:.6;">(edited)</span>' : ''}</td>
       <td>${capitalize(t.paymentMethod || t.method || 'cash')}</td>
       <td class="amount-${t.type}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}</td>
       <td>
         <div class="action-btns">
+          ${t.editable
+            ? `<button class="action-btn" data-action="openEditTx" data-tx-id="${t._id || t.id}" title="Edit (open for 24 hours after saving)"><i class="fa-solid fa-pen"></i></button>`
+            : `<span class="action-btn" style="opacity:.4; cursor:default;" title="Read-only: records can be edited for 24 hours after they are saved"><i class="fa-solid fa-lock"></i></span>`}
           <button class="action-btn del" data-action="deleteTx" data-tx-id="${t._id || t.id}" title="Delete">
             <i class="fa-solid fa-trash"></i>
           </button>
@@ -836,6 +887,74 @@ async function fetchTxPage(append) {
          </button></td></tr>`
     : '';
   tbody.innerHTML = rows + more;
+}
+
+// ── Edit a transaction (the server only allows this for 24 hours after saving) ──
+function fillEditCategories(type, selected, selectedSub) {
+  const cats = _categories.filter(c => c.type === type);
+  const catSel = document.getElementById('editTxCategory');
+  let opts = cats.map(c => `<option value="${escapeHTML(c.name)}">${escapeHTML(c.name)}</option>`).join('');
+  // Keep the record's own category even if it was deleted since
+  if (selected && !cats.some(c => c.name === selected)) opts += `<option value="${escapeHTML(selected)}">${escapeHTML(selected)}</option>`;
+  catSel.innerHTML = opts || '<option value="Uncategorized">Uncategorized</option>';
+  catSel.value = selected || catSel.options[0].value;
+  loadEditSubs(selectedSub);
+}
+
+function loadEditSubs(preselect) {
+  const type = document.getElementById('editTxType').value;
+  const found = _categories.find(c => c.type === type && c.name === document.getElementById('editTxCategory').value);
+  const subs = (found && found.subCategories) || [];
+  const subSel = document.getElementById('editTxSubCategory');
+  let opts = '<option value="">None</option>' + subs.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('');
+  if (typeof preselect === 'string' && preselect && !subs.includes(preselect)) opts += `<option value="${escapeHTML(preselect)}">${escapeHTML(preselect)}</option>`;
+  subSel.innerHTML = opts;
+  if (typeof preselect === 'string') subSel.value = preselect;
+}
+
+function openEditTx(id) {
+  const t = _txList.find(x => String(x._id || x.id) === String(id));
+  if (!t) return;
+  if (!t.editable) { toast('This record is read-only. It can be edited for 24 hours after saving.', 'error'); return; }
+  document.getElementById('editTxId').value = t._id || t.id;
+  document.getElementById('editTxType').value = t.type;
+  document.getElementById('editTxTitle').textContent = 'Edit ' + capitalize(t.type);
+  document.getElementById('editTxAmount').value = t.amount;
+  document.getElementById('editTxMethod').value = t.paymentMethod || 'cash';
+  document.getElementById('editTxDesc').value = t.description || '';
+  document.getElementById('editTxDate').value = String(t.date).slice(0, 10);
+  fillEditCategories(t.type, t.category, t.subCategory || '');
+  openModal('editTxModal');
+}
+
+async function saveEditTx() {
+  const id = document.getElementById('editTxId').value;
+  const amount = parseFloat(document.getElementById('editTxAmount').value);
+  const date = document.getElementById('editTxDate').value;
+  if (!(amount > 0)) { toast('Please enter a valid amount', 'error'); return; }
+  if (!date) { toast('Please select a date', 'error'); return; }
+
+  const btn = document.getElementById('editTxSaveBtn');
+  btn.disabled = true;
+  const res = await Transactions.update(id, {
+    amount,
+    paymentMethod: document.getElementById('editTxMethod').value,
+    category: document.getElementById('editTxCategory').value || 'Uncategorized',
+    subCategory: document.getElementById('editTxSubCategory').value,
+    description: document.getElementById('editTxDesc').value.trim(),
+    date
+  });
+  btn.disabled = false;
+
+  if (res?.success) {
+    closeModal('editTxModal');
+    toast('Transaction updated', 'success');
+    refreshDashboard();
+    renderTransactionsPage();
+  } else {
+    toast(res?.message || 'Could not save the changes', 'error');
+    if (res?.code === 'EDIT_WINDOW_CLOSED') { closeModal('editTxModal'); renderTransactionsPage(); }
+  }
 }
 
 async function deleteTx(id) {
@@ -1042,7 +1161,7 @@ async function renderReports() {
   methodChartInst = new Chart(methodChartEl.getContext('2d'), {
     type: 'bar',
     data: {
-      labels: ['Cash', 'Bank'],
+      labels: ['Cash', 'Bank / POS / Mobile'],
       datasets: [
         { label: 'Income', data: [bm.cash.income, bm.bank.income], backgroundColor: 'rgba(139,92,246,0.7)', borderRadius: 6 },
         { label: 'Expense', data: [bm.cash.expense, bm.bank.expense], backgroundColor: 'rgba(255,77,109,0.7)', borderRadius: 6 }

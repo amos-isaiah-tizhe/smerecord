@@ -207,21 +207,28 @@ async function handleRegister() {
       turnstileToken: registerTurnstileToken,
     });
 
-    if (res && res.success) {
+    if (res && res.success && res.data.token) {
 
-      // Auto-login: backend returns a token on successful registration
+      // Local development only: the server skips email verification there
       setToken(res.data.token);
       setSession(res.data.user);
-
-      // Reset Turnstile
-      turnstile.reset();
-      registerTurnstileToken = '';
-
       window.location.href = 'dashboard.html';
+
+    } else if (res && res.success) {
+
+      // Live site: no login yet, the account opens after the email link is clicked
+      lastRegistration = { businessName, password };
+      showRegisterDone(res.message, res.data.emailSent);
 
     } else {
 
       showAlert(res?.message || 'Registration failed. Please try again.');
+      if (res?.code === 'BUSINESS_NAME_TAKEN') renderBusinessHint(false, res.message, res.suggestions);
+      if (res?.code === 'EMAIL_INVALID') renderEmailHint(false, res.message, res.suggestion);
+
+      // Reset Turnstile
+      turnstile.reset();
+      registerTurnstileToken = '';
 
       // Reset Turnstile
       turnstile.reset();
@@ -243,6 +250,91 @@ async function handleRegister() {
   }
 }
 
+// ──────────────────────────────────────────────
+// LIVE CHECKS ON THE REGISTER FORM
+// ──────────────────────────────────────────────
+let lastRegistration = null;       // kept only in memory, only until the page is left
+let bizTimer = null, emailTimer = null, bizSeq = 0, emailSeq = 0;
+
+function renderBusinessHint(ok, message, suggestions) {
+  const box = document.getElementById('bizHint');
+  if (!box) return;
+  box.className = 'field-hint ' + (ok ? 'ok' : 'bad');
+  box.textContent = message || '';
+  if (!ok && suggestions && suggestions.length) {
+    box.append(' Try one of these:');
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    suggestions.forEach(s => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'chip'; b.textContent = s;
+      b.addEventListener('click', () => {
+        document.getElementById('regBusiness').value = s;
+        checkBusinessName();
+      });
+      chips.appendChild(b);
+    });
+    box.appendChild(chips);
+  }
+}
+
+function renderEmailHint(ok, message, suggestion) {
+  const box = document.getElementById('emailHint');
+  if (!box) return;
+  box.className = 'field-hint ' + (ok ? 'ok' : 'bad');
+  box.textContent = message || '';
+  if (!ok && suggestion) {
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = 'Use ' + suggestion;
+    b.addEventListener('click', () => {
+      document.getElementById('regEmail').value = suggestion;
+      checkEmailAddress();
+    });
+    chips.appendChild(b);
+    box.appendChild(chips);
+  }
+}
+
+async function checkBusinessName() {
+  const name = document.getElementById('regBusiness').value.trim();
+  const box = document.getElementById('bizHint');
+  if (name.length < 2) { box.textContent = ''; box.className = 'field-hint'; return; }
+  const seq = ++bizSeq;
+  const res = await Auth.checkBusiness(name);
+  if (seq !== bizSeq || !res?.success) return;       // an older answer, or the check failed (the server checks again on submit)
+  renderBusinessHint(res.data.available, res.data.message, res.data.suggestions);
+}
+
+async function checkEmailAddress() {
+  const email = document.getElementById('regEmail').value.trim();
+  const box = document.getElementById('emailHint');
+  if (!email.includes('@')) { box.textContent = ''; box.className = 'field-hint'; return; }
+  const seq = ++emailSeq;
+  const res = await Auth.checkEmail(email);
+  if (seq !== emailSeq || !res?.success) return;
+  if (res.data.valid) { box.textContent = ''; box.className = 'field-hint'; }
+  else renderEmailHint(false, res.data.message, res.data.suggestion);
+}
+
+function showRegisterDone(message, emailSent) {
+  document.querySelectorAll('.form-panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('regDoneMsg').textContent = message || 'Check your email to verify your account.';
+  document.getElementById('registerDonePanel').classList.add('active');
+  hideAlert();
+}
+
+async function handleResend() {
+  const btn = document.getElementById('resendBtn');
+  if (!lastRegistration) { switchTab('login'); showAlert('Enter your details and sign in to get a new link.', 'error'); return; }
+  btn.disabled = true;
+  const r = await Auth.resendVerification(lastRegistration);
+  document.getElementById('regDoneMsg').textContent = r?.message || 'Could not send the email. Please try again.';
+  setTimeout(() => { btn.disabled = false; }, 30000);        // one resend every 30 seconds
+}
+
 // ── If already logged in, skip to dashboard ──
 if (getToken()) {
   window.location.href = 'dashboard.html';
@@ -254,7 +346,7 @@ document.addEventListener('keydown', function (e) {
     const registerPanel = document.getElementById('registerPanel');
     const loginActive = loginPanel?.classList.contains('active');
     if (loginActive) handleLogin();
-    else if (registerPanel) handleRegister();
+    else if (registerPanel?.classList.contains('active')) handleRegister();
   }
 });
 
@@ -270,6 +362,11 @@ function attachAuthHandlers() {
 
   document.getElementById('loginBtn')?.addEventListener('click', handleLogin);
   document.getElementById('registerBtn')?.addEventListener('click', handleRegister);
+
+  document.getElementById('regBusiness')?.addEventListener('input', () => { clearTimeout(bizTimer); bizTimer = setTimeout(checkBusinessName, 500); });
+  document.getElementById('regEmail')?.addEventListener('blur', checkEmailAddress);
+  document.getElementById('resendBtn')?.addEventListener('click', handleResend);
+  document.getElementById('backToLoginBtn')?.addEventListener('click', () => { lastRegistration = null; switchTab('login'); });
 }
 
 attachAuthHandlers();

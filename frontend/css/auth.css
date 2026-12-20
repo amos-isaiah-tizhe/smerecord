@@ -143,6 +143,18 @@
     }
 
     /* Forms */
+    .field-hint { font-size: 12px; margin-top: 6px; line-height: 1.4; }
+    .field-hint.ok { color: #16a34a; }
+    .field-hint.bad { color: #dc2626; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip { border: 1px solid #c4b5fd; background: #f5f3ff; color: #6d28d9; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
+    .chip:hover { background: #ede9fe; }
+    .done-box { text-align: center; padding: 10px 0; }
+    .done-box i { font-size: 40px; color: #6d28d9; margin-bottom: 12px; }
+    .done-box h3 { margin: 0 0 8px; }
+    .done-box p { margin: 0 0 10px; }
+    .done-small { font-size: 12px; opacity: 0.75; }
+    .link-btn { background: none; border: 0; color: #6d28d9; text-decoration: underline; cursor: pointer; font: inherit; margin-top: 12px; }
     .form-panel { display: none; }
     .form-panel.active { display: block; animation: fadeIn 0.3s ease; }
 

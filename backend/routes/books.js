@@ -19,13 +19,27 @@ const { successResponse, errorResponse } = require('../utils/helpers');
 
 router.use(protect);
 
+// Opening balances: zero or more, two decimals
+const parseOpening = body => {
+  const values = {};
+  for (const key of ['openingCash', 'openingBank']) {
+    if (body[key] === undefined || body[key] === '') continue;
+    const n = Number(body[key]);
+    if (!Number.isFinite(n) || n < 0 || n > 1e12) return { error: 'Opening balances must be zero or more' };
+    values[key] = Math.round(n * 100) / 100;
+  }
+  return { values };
+};
+
 // ── In-memory per-user cache ──────────────────────────────────────────────────
 // Shorter TTL than categories (2 min vs 5 min) because book totals change
 // every time the user logs a transaction. We still cache to avoid hammering
 // the DB on every page refresh/navigation.
 // ─────────────────────────────────────────────────────────────────────────────
 const _cache    = new Map();
-const CACHE_TTL = 2 * 60 * 1000; // 2 minutes
+// The server runs several workers and each has its own cache, so a cached list could
+// show old balances for minutes after a change. Caching is off (0) until a shared cache exists.
+const CACHE_TTL = 0;
 
 function getCached(userId) {
   const entry = _cache.get(userId);
@@ -101,10 +115,13 @@ router.post('/', async (req, res) => {
   try {
     const { name, currency, description } = req.body;
     if (!name) return errorResponse(res, 'Book name is required');
+    const opening = parseOpening(req.body);
+    if (opening.error) return errorResponse(res, opening.error, 400);
 
     const book = await RecordBook.create({
       userId: req.user._id,
-      name, currency, description
+      name, currency, description,
+      ...opening.values
     });
 
     invalidateCache(String(req.user._id));
@@ -118,9 +135,16 @@ router.post('/', async (req, res) => {
 // PUT /api/books/:id — update a book
 router.put('/:id', async (req, res) => {
   try {
+    const opening = parseOpening(req.body);
+    if (opening.error) return errorResponse(res, opening.error, 400);
+
+    // Only change what was sent, so setting opening balances never wipes the name
+    const changes = { ...opening.values };
+    ['name', 'currency', 'description'].forEach(k => { if (req.body[k] !== undefined) changes[k] = req.body[k]; });
+
     const book = await RecordBook.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
-      { name: req.body.name, currency: req.body.currency, description: req.body.description },
+      changes,
       { new: true, runValidators: true }
     );
     if (!book) return errorResponse(res, 'Book not found', 404);

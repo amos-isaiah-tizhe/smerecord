@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const verifyTurnstile = require('../middleware/verifyTurnstile');
 
 const {
-  register, login, verifyEmail, resendVerification,
+  register, login, verifyEmail, resendVerification, checkEmailAvailability, checkBusinessName,
   forgotPassword, resetPassword,
   getMe, updateProfile
 } = require('../controllers/authController');
@@ -50,6 +50,10 @@ router.post('/login',
   validate,
   login
 );
+
+// Live checks used by the register form (rate limited in middleware/rateLimits.js)
+router.get('/check-email', checkEmailAvailability);
+router.get('/check-business', checkBusinessName);
 
 // POST /api/auth/resend-verification
 router.post('/resend-verification', resendVerification);

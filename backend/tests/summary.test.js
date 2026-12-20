@@ -51,3 +51,25 @@ test('an empty book gives zeros, not errors', () => {
   assert.strictEqual(s.totals.income, 0);
   assert.strictEqual(s.monthly.length, 6);
 });
+
+// ── Opening balances and money on hand ──
+test('cash on hand = opening cash + all cash in - all cash out; POS and mobile count as bank', { skip: !mingo }, () => {
+  const rows = [
+    row('income', 1000, '2026-12-01', 'cash'),   row('expense', 300, '2026-12-02', 'cash'),
+    row('income', 500, '2026-12-03', 'pos'),     row('income', 200, '2026-12-04', 'mobile'),
+    row('expense', 100, '2026-12-05', 'bank'),   row('income', 50, '2025-01-01', 'cash'),   // old record still counts
+    row('income', 9999, '2026-12-06', 'cash', 'Sales', { isDeleted: true }),                   // deleted: ignored
+  ];
+  const [facet] = new mingo.Aggregator(buildSummaryPipeline({ userId: U, bookId: B, from: d('2026-12-01'), now })).run(rows);
+  const s = formatSummary(facet, now, { cash: 250, bank: 1000 });
+  assert.strictEqual(s.balances.cash, 250 + 1000 - 300 + 50);
+  assert.strictEqual(s.balances.bank, 1000 + 500 + 200 - 100);
+  assert.strictEqual(s.balances.total, s.balances.cash + s.balances.bank);
+  assert.deepStrictEqual(s.balances.opening, { cash: 250, bank: 1000 });
+  assert.strictEqual(s.totals.income, 1700);     // the period totals still follow the chosen period
+});
+
+test('with no opening balance given, balances start from zero', () => {
+  const s = formatSummary({ allTime: [{ _id: { type: 'expense', method: 'cash' }, total: 40 }] }, now);
+  assert.strictEqual(s.balances.cash, -40);      // negative = an opening balance is probably missing
+});

@@ -536,6 +536,56 @@
     </div>
   </div>
 
+  <!-- MODAL: Edit transaction (only within 24 hours of saving) -->
+  <div class="modal-overlay" id="editTxModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title" id="editTxTitle">Edit Transaction</span>
+        <button class="modal-close" data-action="closeModal" data-target="editTxModal" aria-label="Close modal"><i
+            class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <input type="hidden" id="editTxId" />
+        <input type="hidden" id="editTxType" />
+        <p style="margin:0; font-size:12px; color:var(--text-sec);">
+          Records can be corrected for 24 hours after they are saved. After that they are read-only.
+        </p>
+        <div class="form-group">
+          <label for="editTxAmount">Amount (₦)</label>
+          <input type="number" id="editTxAmount" min="0" step="0.01" />
+        </div>
+        <div class="form-group">
+          <label for="editTxMethod">Payment Method</label>
+          <select id="editTxMethod">
+            <option value="cash">Cash</option>
+            <option value="bank">Bank Transfer</option>
+            <option value="pos">POS</option>
+            <option value="mobile">Mobile Money</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="editTxCategory">Category</label>
+          <select id="editTxCategory" data-change="loadEditSubs"></select>
+        </div>
+        <div class="form-group">
+          <label for="editTxSubCategory">Sub-Category</label>
+          <select id="editTxSubCategory"></select>
+        </div>
+        <div class="form-group">
+          <label for="editTxDesc">Description / Note</label>
+          <textarea id="editTxDesc"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="editTxDate">Date</label>
+          <input type="date" id="editTxDate" />
+        </div>
+        <button class="btn-green" id="editTxSaveBtn" data-action="saveEditTx">
+          <i class="fa-solid fa-check"></i> Save Changes
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: Add Record Book -->
   <div class="modal-overlay" id="bookModal">
     <div class="modal">
@@ -559,8 +609,45 @@
             <option value="GHS">GH₵ Ghana Cedi</option>
           </select>
         </div>
+        <div class="form-group">
+          <label for="bookOpeningCash">Opening cash (optional)</label>
+          <input type="number" id="bookOpeningCash" min="0" step="0.01" placeholder="Cash you already have today" />
+        </div>
+        <div class="form-group">
+          <label for="bookOpeningBank">Opening bank / POS / mobile money (optional)</label>
+          <input type="number" id="bookOpeningBank" min="0" step="0.01" placeholder="Money in your accounts today" />
+        </div>
         <button class="btn-green" data-action="saveBook">
           <i class="fa-solid fa-plus"></i> Create Book
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Opening balances of an existing book -->
+  <div class="modal-overlay" id="openingModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title" id="openingTitle">Opening Balances</span>
+        <button class="modal-close" data-action="closeModal" data-target="openingModal" aria-label="Close modal"><i
+            class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <input type="hidden" id="openingBookId" />
+        <p style="margin:0; font-size:12px; color:var(--text-sec);">
+          The money you already had when you started this book, before any record in it.
+          Cash on Hand = opening cash + cash received - cash spent. Bank, POS and mobile money are counted together as bank.
+        </p>
+        <div class="form-group">
+          <label for="openingCash">Opening cash</label>
+          <input type="number" id="openingCash" min="0" step="0.01" />
+        </div>
+        <div class="form-group">
+          <label for="openingBank">Opening bank / POS / mobile money</label>
+          <input type="number" id="openingBank" min="0" step="0.01" />
+        </div>
+        <button class="btn-green" id="openingSaveBtn" data-action="saveOpening">
+          <i class="fa-solid fa-check"></i> Save Opening Balances
         </button>
       </div>
     </div>

@@ -41,6 +41,10 @@ const RecordBookSchema = new mongoose.Schema(
 
     // Soft delete: instead of actually deleting from DB,
     // we just mark isArchived = true and filter it out
+    // Money already in hand when the book starts, before any transaction is recorded.
+    // "bank" covers bank accounts, POS and mobile money.
+    openingCash: { type: Number, default: 0, min: [0, 'Opening cash cannot be negative'], max: 1e12 },
+    openingBank: { type: Number, default: 0, min: [0, 'Opening bank balance cannot be negative'], max: 1e12 },
     isArchived: {
       type:    Boolean,
       default: false

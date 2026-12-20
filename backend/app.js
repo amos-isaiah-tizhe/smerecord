@@ -237,6 +237,8 @@ const PORT = parseInt(process.env.PORT, 10) || 5000;
     }
   });
 
+  require('./utils/cleanup').startCleanupSchedule();
+
   server.on('error', err => {
     if (err.code === 'EADDRINUSE') process.exit(98);
     throw err;

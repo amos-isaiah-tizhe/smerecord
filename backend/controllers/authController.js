@@ -11,6 +11,8 @@
 const User         = require('../models/User');
 const RecordBook   = require('../models/RecordBook');
 const { generateToken, generateSecureToken, successResponse, errorResponse, escapeRegex } = require('../utils/helpers');
+const { checkEmail } = require('../utils/emailCheck');
+const { normalise: normaliseBusinessName, isTaken: isBusinessTaken, suggest: suggestBusinessNames } = require('../utils/businessName');
 const { sendVerificationEmail, sendPasswordResetEmail, notifyPasswordChanged } = require('../utils/mailer');
 
 // ─────────────────────────────────────────
@@ -22,18 +24,27 @@ const register = async (req, res) => {
     // req.body contains the JSON data the frontend sent
     const { fullName, businessName, email, password } = req.body;
 
-    // Check if email already registered
-    const emailExists = await User.findOne({ email: email.toLowerCase() });
+    // 1. Is the email real? (format, throwaway domains, can the domain receive mail)
+    const emailCheck = await checkEmail(email);
+    if (!emailCheck.ok) {
+      return res.status(400).json({ success: false, code: 'EMAIL_INVALID', message: emailCheck.message, suggestion: emailCheck.suggestion });
+    }
+
+    // 2. Already registered?
+    const emailExists = await User.findOne({ email: emailCheck.email });
     if (emailExists) {
       return errorResponse(res, 'An account with this email already exists');
     }
 
-    // Check if business name already taken
-    const bizExists = await User.findOne({
-      businessName: { $regex: new RegExp(`^${escapeRegex(businessName)}$`, 'i') }
-    });
-    if (bizExists) {
-      return errorResponse(res, 'This business name is already registered');
+    // 3. Business name must be unique (ignoring capital letters and extra spaces)
+    const cleanBusiness = normaliseBusinessName(businessName);
+    if (await isBusinessTaken(cleanBusiness)) {
+      return res.status(409).json({
+        success: false,
+        code: 'BUSINESS_NAME_TAKEN',
+        message: 'This business name is already registered. Please change it, or choose one of the suggestions.',
+        suggestions: await suggestBusinessNames(cleanBusiness),
+      });
     }
 
     // Generate email verification token
@@ -44,8 +55,8 @@ const register = async (req, res) => {
     // Note: the pre-save hook in User.js will hash passwordHash automatically
     const user = await User.create({
       fullName,
-      businessName,
-      email,
+      businessName: cleanBusiness,
+      email: emailCheck.email,
       passwordHash:            password,   // will be hashed by pre-save hook
       verificationToken,
       verificationTokenExpiry: tokenExpiry
@@ -54,7 +65,7 @@ const register = async (req, res) => {
     // Automatically create a default record book for the new user
     await RecordBook.create({
       userId:   user._id,
-      name:     businessName + ' — Main Book',
+      name:     cleanBusiness + ' — Main Book',
       currency: 'NGN'
     });
 
@@ -79,18 +90,20 @@ const register = async (req, res) => {
       console.log('✅ Dev mode: user auto-verified:', user.email);
     }
 
-    // Generate JWT token for immediate login after registration
-    const token = generateToken(user._id);
-
     const isProd = process.env.NODE_ENV === 'production';
-    const message = !isProd ? 'Registration successful!'
-      : emailSent ? 'Registration successful! Please check your email to verify your account.'
-      : 'Account created, but we could not send the verification email. On the login page, choose "Resend verification email".';
-    return successResponse(res, {
-      token,
-      user: user.toPublicJSON(),
-      emailSent: isProd ? emailSent : undefined
-    }, message, 201);
+    if (isProd) {
+      // Not logged in yet: the account only opens once the email link is clicked
+      return successResponse(res, {
+        requiresVerification: true,
+        emailSent
+      }, emailSent
+        ? 'Check your email to verify your account.'
+        : 'Account created, but we could not send the verification email. Use "Resend verification email" below.',
+      201);
+    }
+
+    const token = generateToken(user._id);
+    return successResponse(res, { token, user: user.toPublicJSON() }, 'Registration successful!', 201);
 
   } catch (error) {
     console.error('Register error:', error);
@@ -155,6 +168,28 @@ const login = async (req, res) => {
 
 // ─────────────────────────────────────────
 // VERIFY EMAIL
+// GET /api/auth/check-email?email=...   (format, throwaway domains, mail server exists)
+const checkEmailAvailability = async (req, res) => {
+  const r = await checkEmail(req.query.email);
+  return res.json({ success: true, data: { valid: r.ok, message: r.message, suggestion: r.suggestion } });
+};
+
+// GET /api/auth/check-business?name=...   (is the name free? if not, some ideas)
+const checkBusinessName = async (req, res) => {
+  try {
+    const name = normaliseBusinessName(req.query.name);
+    if (name.length < 2 || name.length > 100) {
+      return res.json({ success: true, data: { available: false, message: 'Business name must be 2 to 100 characters.', suggestions: [] } });
+    }
+    if (await isBusinessTaken(name)) {
+      return res.json({ success: true, data: { available: false, message: 'This business name is already registered.', suggestions: await suggestBusinessNames(name) } });
+    }
+    return res.json({ success: true, data: { available: true, message: 'Business name is available.', suggestions: [] } });
+  } catch (error) {
+    return errorResponse(res, 'Could not check the name right now', 500);
+  }
+};
+
 // POST /api/auth/resend-verification  { businessName, password }
 // Needs the right password, so nobody can use it to send mail to strangers.
 const resendVerification = async (req, res) => {
@@ -368,6 +403,8 @@ module.exports = {
   login,
   verifyEmail,
   resendVerification,
+  checkEmailAvailability,
+  checkBusinessName,
   forgotPassword,
   resetPassword,
   getMe,

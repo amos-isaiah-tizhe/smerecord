@@ -79,6 +79,8 @@ const Auth = {
   register: (d) => api.post('/auth/register', d),
   login: (d) => api.post('/auth/login', d),
   resendVerification: (d) => api.post('/auth/resend-verification', d),
+  checkBusiness: (name) => api.get('/auth/check-business?name=' + encodeURIComponent(name)),
+  checkEmail: (email) => api.get('/auth/check-email?email=' + encodeURIComponent(email)),
   me: () => api.get('/auth/me'),
   update: (d) => api.put('/auth/me', d),
   changePassword: (d) => api.put('/auth/me/password', d),

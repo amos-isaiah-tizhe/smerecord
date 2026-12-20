@@ -33,6 +33,7 @@ app.use(express.json());
 require('../middleware/rateLimits')(app);
 app.use('/api/auth', require('../routes/auth'));
 app.use('/api/transactions', require('../routes/transactions'));
+app.use('/api/books', require('../routes/books'));
 
 let base, server;
 test.before(() => new Promise(done => { server = app.listen(0, () => { base = `http://127.0.0.1:${server.address().port}`; done(); }); }));
@@ -167,4 +168,25 @@ test('changing the password emails the owner (and never breaks the request)', as
   assert.match(sent[0].subject, /password was changed/);
   assert.ok(!sent[0].html.includes('<b>'));                // name is escaped
   assert.match(sent[0].html, /forgot-password\.html/);
+});
+
+// ── Opening balances on record books ──
+test('record book: opening balances are saved, validated, and never wipe other fields', async () => {
+  const RecordBook = require('../models/RecordBook');
+  let created, update;
+  RecordBook.create = async d => { created = d; return { _id: 'b1', ...d }; };
+  RecordBook.findOneAndUpdate = async (f, u) => { update = u; return { _id: 'b1', ...u }; };
+
+  let r = await call('POST', '/api/books', { name: 'Shop', openingCash: '1500.456', openingBank: 20000 });
+  assert.strictEqual(r.status, 201);
+  assert.strictEqual(created.openingCash, 1500.46); assert.strictEqual(created.openingBank, 20000);
+
+  r = await call('PUT', '/api/books/b1', { openingCash: 300 });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual(update, { openingCash: 300 });        // name and currency untouched
+
+  for (const bad of [{ openingCash: -5 }, { openingBank: 'abc' }, { openingCash: 1e13 }]) {
+    r = await call('PUT', '/api/books/b1', bad);
+    assert.strictEqual(r.status, 400);
+  }
 });
