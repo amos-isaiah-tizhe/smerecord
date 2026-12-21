@@ -190,3 +190,21 @@ test('record book: opening balances are saved, validated, and never wipe other f
     assert.strictEqual(r.status, 400);
   }
 });
+
+// ── Browser caching: scripts must never be served from a stale cache ──
+test('pages and scripts are revalidated on every visit, images may be cached', async () => {
+  const os = require('os'), fsx = require('fs'), pathx = require('path');
+  const dir = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'static-'));
+  fsx.writeFileSync(pathx.join(dir, 'api.js'), 'var a=1;'); fsx.writeFileSync(pathx.join(dir, 'page.html'), '<p>x</p>'); fsx.writeFileSync(pathx.join(dir, 'logo.png'), 'png');
+  const a2 = express(); a2.use(require('../middleware/staticFiles')(dir, true));
+  const srv = a2.listen(0); const b = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const js = await fetch(b + '/api.js');
+    assert.strictEqual(js.headers.get('cache-control'), 'no-cache');
+    assert.ok(js.headers.get('etag'));
+    const status = await new Promise(ok => require('http').get(b + '/api.js', { headers: { 'If-None-Match': js.headers.get('etag') } }, r => { r.resume(); ok(r.statusCode); }));
+    assert.strictEqual(status, 304);                                         // cheap when unchanged
+    assert.strictEqual((await fetch(b + '/page')).headers.get('cache-control'), 'no-cache');
+    assert.match((await fetch(b + '/logo.png')).headers.get('cache-control'), /max-age=86400/);
+  } finally { srv.close(); }
+});

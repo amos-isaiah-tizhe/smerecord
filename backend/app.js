@@ -188,10 +188,7 @@ app.get('/health', (_req, res) => res.json({ ok: true, ts: Date.now() }));
 // and frontend/api.js can hit "/api" relatively.
 {
   const fp = path.join(__dirname, '../frontend');
-  app.use(express.static(fp, {
-    maxAge: process.env.NODE_ENV === 'production' ? '1d' : 0,
-    extensions: ['html'],
-  }));
+  app.use(require('./middleware/staticFiles')(fp));
   // SPA fallback — skip /api and /health so API 404s stay JSON
   app.get(/^(?!\/api|\/health).*$/, (_req, res) =>
     res.sendFile(path.join(fp, 'index.html'))
