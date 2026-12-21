@@ -12,8 +12,12 @@ const PAGE_SIZE = 15;
 // ═══════════════════════════════════════════════════════
 // IN-MEMORY CACHE — loaded from API on init
 // ═══════════════════════════════════════════════════════
-let _users = [];
-let _txs = [];
+let _users = [];            // the page of users currently on screen (used to look names up)
+let _txs = [];              // the page of transactions currently on screen
+let _stats = null;          // platform totals, calculated by the server
+let _regTrend = [];         // sign-ups per month, from the server
+let _detailUser = null;     // the user open in the detail panel
+let _userTotal = 0, _txTotal = 0, _userSeq = 0, _txSeq = 0, _searchTimer = null;
 let _notifs = [];
 let _activity = [];
 let _settings = {};
@@ -102,8 +106,16 @@ function attachAdminEventHandlers() {
   document.getElementById('notificationsBtn')?.addEventListener('click', () => showPage('notifications'));
   document.getElementById('refreshDataBtn')?.addEventListener('click', refreshAllData);
 
-  document.getElementById('filterStatus')?.addEventListener('change', renderUsersTable);
-  document.getElementById('searchUser')?.addEventListener('input', renderUsersTable);
+  // Inline onclick handlers are blocked by the site's security policy, so delete buttons use data attributes
+  document.addEventListener('click', e => {
+    const n = e.target.closest('[data-delete-notif]');
+    if (n) return deleteNotification(n.dataset.deleteNotif);
+    const a = e.target.closest('[data-delete-activity]');
+    if (a) return deleteActivityItem(a.dataset.deleteActivity);
+  });
+
+  document.getElementById('filterStatus')?.addEventListener('change', () => { userPage = 1; renderUsersTable(); });
+  document.getElementById('searchUser')?.addEventListener('input', debounced(renderUsersTable));
   document.getElementById('clearUserFiltersBtn')?.addEventListener('click', clearUserFilters);
   document.getElementById('openNotifModalBtn')?.addEventListener('click', openNotifModal);
 
@@ -112,11 +124,12 @@ function attachAdminEventHandlers() {
   document.getElementById('clearLogFiltersBtn')?.addEventListener('click', clearLogFilters);
   document.getElementById('clearActivityLogBtn')?.addEventListener('click', clearActivityLog);
 
-  document.getElementById('filterTxType')?.addEventListener('change', renderAdminTxTable);
-  document.getElementById('filterTxMethod')?.addEventListener('change', renderAdminTxTable);
-  document.getElementById('searchTx')?.addEventListener('input', renderAdminTxTable);
-  document.getElementById('filterTxFrom')?.addEventListener('change', renderAdminTxTable);
-  document.getElementById('filterTxTo')?.addEventListener('change', renderAdminTxTable);
+  const reloadTx = () => { txPage = 1; renderAdminTxTable(); };
+  document.getElementById('filterTxType')?.addEventListener('change', reloadTx);
+  document.getElementById('filterTxMethod')?.addEventListener('change', reloadTx);
+  document.getElementById('searchTx')?.addEventListener('input', debounced(renderAdminTxTable));
+  document.getElementById('filterTxFrom')?.addEventListener('change', reloadTx);
+  document.getElementById('filterTxTo')?.addEventListener('change', reloadTx);
   document.getElementById('exportTxCSVBtn')?.addEventListener('click', exportTxCSV);
 
   document.querySelectorAll('.notif-type-btn').forEach(btn => {
@@ -202,25 +215,19 @@ async function init() {
 
 async function refreshAllData() {
   try {
-    const [statsRes, usersRes, txsRes, notifsRes, actRes] = await Promise.all([
+    const [statsRes, usersRes, regRes, notifsRes, actRes] = await Promise.all([
       Admin.stats(),
-      Admin.users({ limit: 20 }),
-      Admin.transactions({ limit: 20 }),
+      Admin.users({ limit: 6 }),          // only the newest few, for the overview table
+      Admin.registrations({ months: 6 }),
       Admin.notifications(),
       Admin.activity()
     ]);
 
-    const usersFromApiRaw = usersRes?.data?.users;
-    let usersFromApi;
-    if (Array.isArray(usersFromApiRaw)) {
-      usersFromApi = usersFromApiRaw;
-      try { localStorage.setItem('sme_users', JSON.stringify(usersFromApi)); } catch (e) { /* ignore */ }
-    } else {
-      try { usersFromApi = JSON.parse(localStorage.getItem('sme_users') || '[]'); } catch (e) { usersFromApi = []; }
-    }
-    _users = usersFromApi || [];
-    _txs = txsRes?.data?.transactions || [];
+    _stats = statsRes?.data || null;
+    _users = usersRes?.data?.users || [];
+    _regTrend = regRes?.data?.registrations || [];
     _notifs = notifsRes?.data?.notifications || [];
+
     // Trust the backend as the source of truth. Only fall back to the local
     // cache if the API call genuinely failed (apiLogs is undefined) — NOT
     // when it succeeded with zero entries (that's a legitimately empty log,
@@ -236,72 +243,53 @@ async function refreshAllData() {
       _activity = normalizeActivityList(stored);
     }
 
-    renderOverview(statsRes?.data);
+    renderOverview();
     updateNotifDot();
   } catch (e) {
     console.error('refreshAllData error:', e);
   }
 }
 
+// Reload just the platform totals (after suspending, deleting and so on)
+async function refreshStats() {
+  const r = await Admin.stats();
+  if (r?.success) _stats = r.data;
+  renderOverview();
+}
+
 // ═══════════════════════════════════════════════════════
 // OVERVIEW
 // ═══════════════════════════════════════════════════════
-function renderOverview(stats) {
-  const users = getUsers();
-  const txs = getTxs();
+function renderOverview() {
+  const st = _stats || {};
+  const u = st.users || {};
+  const t = st.transactions || {};
+  const total = u.total || 0, active = u.active || 0, suspended = u.suspended || 0;
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
 
-  const total = stats?.totalUsers ?? users.length;
-  const active = stats?.activeUsers ?? users.filter(u => !u.isSuspended).length;
-  const suspended = stats?.suspendedUsers ?? users.filter(u => u.isSuspended).length;
-  const newMonth = stats?.newThisMonth ?? 0;
-  const income = stats?.totalIncome ?? txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const txCount = stats?.totalTxs ?? txs.length;
-
-  const elStatTotal = document.getElementById('statTotalUsers');
-  const elStatActive = document.getElementById('statActiveUsers');
-  const elStatSuspended = document.getElementById('statSuspended');
-  const elStatNewUsers = document.getElementById('statNewUsers');
-  const elStatActiveRate = document.getElementById('statActiveRate');
-  const elStatSuspendedNote = document.getElementById('statSuspendedNote');
-  const elStatIncome = document.getElementById('statIncome');
-  const elStatTxs = document.getElementById('statTxs');
-  const elStatTxsSub = document.getElementById('statTxsSub');
-
-  if (elStatTotal) elStatTotal.textContent = total;
-  if (elStatActive) elStatActive.textContent = active;
-  if (elStatSuspended) elStatSuspended.textContent = suspended;
-  if (elStatNewUsers) elStatNewUsers.textContent = '+' + newMonth + ' this month';
-  if (elStatActiveRate) elStatActiveRate.textContent = total ? Math.round(active / total * 100) + '% of total' : '0%';
-  if (elStatSuspendedNote) elStatSuspendedNote.textContent = suspended ? suspended + ' account(s) restricted' : 'No suspensions';
-  if (elStatIncome) elStatIncome.textContent = fmt(income);
-  if (elStatTxs) elStatTxs.textContent = txCount;
-  if (elStatTxsSub) elStatTxsSub.textContent = txCount + ' total records';
+  set('statTotalUsers', total);
+  set('statActiveUsers', active);
+  set('statSuspended', suspended);
+  set('statNewUsers', '+' + (u.newThisMonth || 0) + ' this month');
+  set('statActiveRate', total ? Math.round(active / total * 100) + '% of total' : '0%');
+  set('statSuspendedNote', (suspended ? suspended + ' account(s) restricted' : 'No suspensions') + (u.unverified ? ' · ' + u.unverified + ' unverified' : ''));
+  set('statIncome', fmt(t.totalIncome || 0));
+  set('statTxs', t.total || 0);
+  set('statTxsSub', (t.total || 0) + ' total records');
 
   const pb = document.getElementById('pendingBadge');
   if (pb && suspended > 0) { pb.textContent = suspended; pb.style.display = 'inline-block'; }
 
-  const recentUsers = [...users].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 6);
-  renderUsersInTable(recentUsers, 'recentUsersBody', false);
+  renderUsersInTable(_users.slice(0, 6), 'recentUsersBody', false);   // already the newest first
 
   renderRecentActivityWidget();
-
   renderRegistrationChart();
   renderStatusChart();
 }
 
 function renderRegistrationChart() {
-  const users = _users;
-  const months = [], counts = [];
-
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(); d.setMonth(d.getMonth() - i);
-    const yr = d.getFullYear(), mo = d.getMonth();
-    months.push(d.toLocaleString('default', { month: 'short' }));
-    counts.push(users.filter(u => {
-      const cd = new Date(u.createdAt);
-      return cd.getFullYear() === yr && cd.getMonth() === mo;
-    }).length);
-  }
+  const months = _regTrend.map(r => r.short || r.label);
+  const counts = _regTrend.map(r => r.count);
 
   const regChartEl = document.getElementById('regChart');
   if (!regChartEl) return;
@@ -335,9 +323,9 @@ function renderRegistrationChart() {
 }
 
 function renderStatusChart() {
-  const users = _users;
-  const active = users.filter(u => !u.isSuspended).length;
-  const suspended = users.filter(u => u.isSuspended).length;
+  const u = (_stats && _stats.users) || {};
+  const active = u.active || 0;
+  const suspended = u.suspended || 0;
 
   const statusChartEl = document.getElementById('statusChart');
   if (!statusChartEl) return;
@@ -348,7 +336,7 @@ function renderStatusChart() {
       data: {
         labels: ['Active', 'Suspended'],
         datasets: [{
-          data: [active || 0, suspended || 0],
+          data: [active, suspended],
           backgroundColor: ['rgba(0,200,150,0.8)', 'rgba(255,77,109,0.8)'],
           borderWidth: 2, borderColor: '#fff'
         }]
@@ -359,7 +347,7 @@ function renderStatusChart() {
       }
     });
   } else {
-    statusChart.data.datasets[0].data = [active || 0, suspended || 0];
+    statusChart.data.datasets[0].data = [active, suspended];
     statusChart.update();
   }
 }
@@ -367,19 +355,15 @@ function renderStatusChart() {
 // ═══════════════════════════════════════════════════════
 // ANALYTICS
 // ═══════════════════════════════════════════════════════
-function renderAnalytics() {
-  const txs = _txs;
+async function renderAnalytics() {
+  const res = await Admin.txAnalytics();
+  if (!res?.success) { toast(res?.message || 'Could not load analytics', 'error'); return; }
+  const a = res.data;
 
   // Income vs Expense bar
-  const months = [], inc = [], exp = [];
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(); d.setMonth(d.getMonth() - i);
-    const yr = d.getFullYear(), mo = d.getMonth();
-    const filtered = txs.filter(t => { const td = new Date(t.date); return td.getFullYear() === yr && td.getMonth() === mo; });
-    months.push(d.toLocaleString('default', { month: 'short' }));
-    inc.push(filtered.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0));
-    exp.push(filtered.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0));
-  }
+  const months = a.months.map(m => m.label);
+  const inc = a.months.map(m => m.income);
+  const exp = a.months.map(m => m.expense);
 
   const analyticsBarEl = document.getElementById('analyticsBar');
   if (analyticsBarEl) {
@@ -415,11 +399,10 @@ function renderAnalytics() {
     }
   }
 
-  // Payment method doughnut
-  const cash = txs.filter(t => t.method === 'cash').length;
-  const bank = txs.filter(t => t.method === 'bank').length;
-  const pos = txs.filter(t => t.method === 'pos').length;
-  const other = txs.length - cash - bank - pos;
+  // Payment method doughnut (every record on the platform)
+  const count = m => (a.methodBreakdown.find(x => x._id === m) || {}).count || 0;
+  const cash = count('cash'), bank = count('bank'), pos = count('pos');
+  const other = a.methodBreakdown.reduce((s, x) => s + x.count, 0) - cash - bank - pos;
 
   const analyticsMethodEl = document.getElementById('analyticsMethod');
   if (analyticsMethodEl) {
@@ -430,7 +413,7 @@ function renderAnalytics() {
         data: {
           labels: ['Cash', 'Bank', 'POS', 'Other'],
           datasets: [{
-            data: [cash || 0, bank || 0, pos || 0, other || 0],
+            data: [cash, bank, pos, other],
             backgroundColor: ['#00c896', '#3b82f6', '#f5a623', '#a78bfa'],
             borderWidth: 2, borderColor: '#fff'
           }]
@@ -441,17 +424,13 @@ function renderAnalytics() {
         }
       });
     } else {
-      analyticsMethodChart.data.datasets[0].data = [cash || 0, bank || 0, pos || 0, other || 0];
+      analyticsMethodChart.data.datasets[0].data = [cash, bank, pos, other];
       analyticsMethodChart.update();
     }
   }
 
-  // Top categories
-  const catMap = {};
-  txs.filter(t => t.type === 'expense').forEach(t => {
-    catMap[t.category || 'Other'] = (catMap[t.category || 'Other'] || 0) + t.amount;
-  });
-  const top = Object.entries(catMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  // Top spending categories
+  const top = a.topCategories.slice(0, 5).map(c => [c._id || 'Other', c.total]);
   const total = top.reduce((s, [, v]) => s + v, 0);
 
   const topCategoriesEl = document.getElementById('topCategories');
@@ -459,7 +438,7 @@ function renderAnalytics() {
     const pct = total ? Math.round(amt / total * 100) : 0;
     return `<div style="margin-bottom:10px;">
       <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
-        <span style="font-weight:600;">${cat}</span>
+        <span style="font-weight:600;">${escapeHtml(cat)}</span>
         <span style="color:var(--red);">${fmt(amt)}</span>
       </div>
       <div style="background:var(--border);border-radius:20px;height:5px;">
@@ -469,16 +448,11 @@ function renderAnalytics() {
     </div>`;
   }).join('') : '<div class="empty-state"><i class="fa-solid fa-chart-bar"></i><p>No data yet.</p></div>';
 
-  // Platform growth line chart
+  // Platform growth line chart: transactions recorded per month
+  const txCounts = a.months.map(m => m.count);
   const growthChartEl = document.getElementById('growthChart');
   if (growthChartEl) {
     const ctx3 = growthChartEl.getContext('2d');
-    const txCounts = months.map((_, i) => {
-      const d = new Date(); d.setMonth(d.getMonth() - (5 - i));
-      const yr = d.getFullYear(), mo = d.getMonth();
-      return txs.filter(t => { const td = new Date(t.date); return td.getFullYear() === yr && td.getMonth() === mo; }).length;
-    });
-
     if (!growthChart) {
       growthChart = new Chart(ctx3, {
         type: 'line',
@@ -512,33 +486,31 @@ function renderAnalytics() {
 // ═══════════════════════════════════════════════════════
 // USERS TABLE
 // ═══════════════════════════════════════════════════════
-function renderUsersTable() {
-  let users = _users.slice();
-  const el_filterStatus = document.getElementById('filterStatus');
-  const el_searchUser = document.getElementById('searchUser');
-  const status = el_filterStatus?.value || '';
-  const search = (el_searchUser?.value || '').toLowerCase();
+// Users are searched, filtered and paged by the server, one page at a time
+async function renderUsersTable() {
+  const status = document.getElementById('filterStatus')?.value || '';
+  const search = (document.getElementById('searchUser')?.value || '').trim();
+  const seq = ++_userSeq;
 
-  if (status === 'suspended') users = users.filter(u => u.isSuspended);
-  else if (status === 'active') users = users.filter(u => !u.isSuspended);
-  if (search) users = users.filter(u =>
-    (u.fullName || '').toLowerCase().includes(search) ||
-    (u.email || '').toLowerCase().includes(search) ||
-    (u.businessName || '').toLowerCase().includes(search)
-  );
+  const res = await Admin.users({ page: userPage, limit: PAGE_SIZE, status, search });
+  if (seq !== _userSeq) return;                       // a newer request replaced this one
+  if (!res?.success) { toast(res?.message || 'Could not load users', 'error'); return; }
 
-  users.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  _users = res.data.users;
+  _userTotal = res.data.pagination.total;
+  const totalPages = res.data.pagination.totalPages;
+  if (userPage > totalPages && totalPages > 0) { userPage = totalPages; return renderUsersTable(); }
 
-  const total = users.length;
-  const totalPages = Math.ceil(total / PAGE_SIZE);
-  const paged = users.slice((userPage - 1) * PAGE_SIZE, userPage * PAGE_SIZE);
+  renderUsersInTable(_users, 'usersTableBody', true);
+  renderPagination('userPagination', userPage, totalPages, (p) => { userPage = p; renderUsersTable(); }, _userTotal);
+}
 
-  renderUsersInTable(paged, 'usersTableBody', true);
-  renderPagination('userPagination', userPage, totalPages, (p) => { userPage = p; renderUsersTable(); });
+// Typing in a search box waits a moment, so the server is not asked on every key
+function debounced(fn) {
+  return () => { clearTimeout(_searchTimer); _searchTimer = setTimeout(() => { userPage = 1; txPage = 1; fn(); }, 300); };
 }
 
 function renderUsersInTable(users, tbodyId, showActions) {
-  const txs = _txs;
   const tbody = document.getElementById(tbodyId);
   if (!tbody) return;
 
@@ -551,8 +523,8 @@ function renderUsersInTable(users, tbodyId, showActions) {
 
   tbody.innerHTML = users.map(u => {
     const uid = u._id || u.id;
-    const userTxs = txs.filter(t => t.userId === uid);
     const status = u.isSuspended ? 'suspended' : 'active';
+    const unverified = u.isVerified === false;
 
     return `
     <tr>
@@ -568,8 +540,8 @@ function renderUsersInTable(users, tbodyId, showActions) {
       <td>${escapeHtml(u.businessName) || '—'}</td>
       <td style="color:var(--ink-soft); font-size:12px;">${escapeHtml(u.email) || '—'}</td>
       <td style="font-size:12px;">${fmtDate(u.createdAt)}</td>
-      <td>${userTxs.length}</td>
-      <td><span class="pill ${status}">${status}</span></td>
+      <td>${u.txCount || 0}</td>
+      <td><span class="pill ${status}">${status}</span>${unverified ? ' <span class="pill pending" title="This email address has not been verified">unverified</span>' : ''}</td>
       ${showActions ? `
       <td>
         <div class="action-group">
@@ -605,41 +577,33 @@ function clearUserFilters() {
 // ═══════════════════════════════════════════════════════
 // USER DETAIL PANEL
 // ═══════════════════════════════════════════════════════
-function openUserDetail(userId) {
+async function openUserDetail(userId) {
   currentDetailUserId = userId;
-  const u = _users.find(u => (u._id || u.id) === userId);
-  if (!u) return;
+  const res = await Admin.userDetail(userId);
+  if (currentDetailUserId !== userId) return;          // another user was opened in the meantime
+  if (!res?.success) { toast(res?.message || 'Could not load this user', 'error'); return; }
 
-  const txs = _txs.filter(t => txUserId(t) === String(userId));
-  const income = txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const expense = txs.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const u = res.data.user;
+  _detailUser = u;
+  const st = u.stats || {};
   const status = u.isSuspended ? 'suspended' : 'active';
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
 
-  const el_detailAvatar = document.getElementById('detailAvatar');
-  const el_detailName = document.getElementById('detailName');
-  const el_detailBiz = document.getElementById('detailBiz');
-  const el_detailEmail = document.getElementById('detailEmail');
-  const el_detailTxCount = document.getElementById('detailTxCount');
-  const el_detailIncome = document.getElementById('detailIncome');
-  const el_detailExpense = document.getElementById('detailExpense');
-  const el_detailId = document.getElementById('detailId');
-  const el_detailJoined = document.getElementById('detailJoined');
-  const el_detailBooks = document.getElementById('detailBooks');
-  const el_detailCategories = document.getElementById('detailCategories');
+  set('detailAvatar', (u.fullName || '?').charAt(0).toUpperCase());
+  set('detailName', u.fullName || '—');
+  set('detailBiz', u.businessName || '—');
+  set('detailEmail', u.email || '—');
+  set('detailTxCount', st.txCount || 0);
+  set('detailIncome', fmt(st.income || 0));
+  set('detailExpense', fmt(st.expense || 0));
+  set('detailId', u._id || u.id);
+  set('detailJoined', fmtDate(u.createdAt));
+  set('detailBooks', st.bookCount ?? '—');
+  set('detailCategories', st.categoryCount ?? '—');
+
   const el_detailStatusPill = document.getElementById('detailStatusPill');
-
-  if (el_detailAvatar) el_detailAvatar.textContent = (u.fullName || '?').charAt(0).toUpperCase();
-  if (el_detailName) el_detailName.textContent = u.fullName || '—';
-  if (el_detailBiz) el_detailBiz.textContent = u.businessName || '—';
-  if (el_detailEmail) el_detailEmail.textContent = u.email || '—';
-  if (el_detailTxCount) el_detailTxCount.textContent = txs.length;
-  if (el_detailIncome) el_detailIncome.textContent = fmt(income);
-  if (el_detailExpense) el_detailExpense.textContent = fmt(expense);
-  if (el_detailId) el_detailId.textContent = u._id || u.id;
-  if (el_detailJoined) el_detailJoined.textContent = fmtDate(u.createdAt);
-  if (el_detailBooks) el_detailBooks.textContent = '—';
-  if (el_detailCategories) el_detailCategories.textContent = '—';
-  if (el_detailStatusPill) el_detailStatusPill.innerHTML = `<span class="pill ${status}">${status}</span>`;
+  if (el_detailStatusPill) el_detailStatusPill.innerHTML = `<span class="pill ${status}">${status}</span>` +
+    (u.isVerified === false ? ' <span class="pill pending">email not verified</span>' : '');
 
   const suspendBtn = document.getElementById('detailSuspendBtn');
   if (suspendBtn) {
@@ -654,8 +618,8 @@ function openUserDetail(userId) {
     }
   }
 
-  // Recent transactions
-  const recent = [...txs].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 5);
+  // The 5 most recent transactions
+  const recent = (res.data.recentTransactions || []).slice(0, 5);
   const el_detailRecentTx = document.getElementById('detailRecentTx');
   if (el_detailRecentTx) el_detailRecentTx.innerHTML = recent.length ? recent.map(t => `
     <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--surface-3);font-size:12px;">
@@ -682,16 +646,15 @@ function closeUserDetail() {
 // ═══════════════════════════════════════════════════════
 // USER ACTIONS
 // ═══════════════════════════════════════════════════════
+const knownUser = id => _users.find(u => String(u._id || u.id) === String(id)) ||
+  (_detailUser && String(_detailUser._id || _detailUser.id) === String(id) ? _detailUser : null);
+
 async function toggleSuspendUser(userId) {
-  const user = _users.find(u => (u._id || u.id) === userId);
-  if (!user) return;
   const res = await Admin.toggleSuspend(userId);
   if (res?.success) {
-    user.isSuspended = !user.isSuspended;
-    const action = user.isSuspended ? 'suspended' : 'reactivated';
-    toast(`User ${action}`, user.isSuspended ? 'warning' : 'success');
-    renderUsersTable();
-    renderOverview();
+    const nowSuspended = res.data?.isSuspended;
+    toast(`User ${nowSuspended ? 'suspended' : 'reactivated'}`, nowSuspended ? 'warning' : 'success');
+    await Promise.all([renderUsersTable(), refreshStats()]);
     if (currentDetailUserId === userId) openUserDetail(userId);
   } else {
     toast(res?.message || 'Action failed', 'error');
@@ -699,31 +662,26 @@ async function toggleSuspendUser(userId) {
 }
 
 async function deleteUser(userId) {
-  const user = _users.find(u => (u._id || u.id) === userId);
-  if (!user) return;
-  if (!confirm(`Delete user "${user.fullName}"?\n\nThis also removes all their data.`)) return;
+  const user = knownUser(userId);
+  if (!confirm(`Delete ${user ? `user "${user.fullName}"` : 'this user'}?\n\nThis also removes all their data.`)) return;
   const res = await Admin.deleteUser(userId);
   if (res?.success) {
-    _users = _users.filter(u => (u._id || u.id) !== userId);
-    _txs = _txs.filter(t => txUserId(t) !== String(userId));
     toast('User deleted', 'info');
     closeUserDetail();
-    renderUsersTable();
-    renderOverview();
+    await Promise.all([renderUsersTable(), refreshStats()]);
   } else {
     toast(res?.message || 'Delete failed', 'error');
   }
 }
 
 async function resetUserData(userId) {
-  const user = _users.find(u => (u._id || u.id) === userId);
-  if (!user) return;
-  if (!confirm(`Reset all data for "${user.fullName}"?\n\nTransactions, books and categories will be deleted.`)) return;
+  const user = knownUser(userId);
+  if (!confirm(`Reset all data for ${user ? `"${user.fullName}"` : 'this user'}?\n\nTransactions, books and categories will be deleted.`)) return;
   const res = await Admin.resetUser(userId);
   if (res?.success) {
-    _txs = _txs.filter(t => txUserId(t) !== String(userId));
-    toast(`Data reset for ${user.fullName}`, 'info');
+    toast(`Data reset${user ? ' for ' + user.fullName : ''}`, 'info');
     openUserDetail(userId);
+    refreshStats();
   } else {
     toast(res?.message || 'Reset failed', 'error');
   }
@@ -732,7 +690,23 @@ async function resetUserData(userId) {
 // ═══════════════════════════════════════════════════════
 // NOTIFICATIONS
 // ═══════════════════════════════════════════════════════
-function selectNotifType(type, el) {
+// Fills the "send to" list with the newest 100 users (plus the chosen one, if older)
+async function fillNotifUserSelect(selectedId) {
+  const sel = document.getElementById('notifTargetUser');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">Loading users…</option>';
+  const res = await Admin.users({ limit: 100 });
+  let list = res?.data?.users || [];
+  if (selectedId && !list.some(u => String(u._id || u.id) === String(selectedId))) {
+    const d = await Admin.userDetail(selectedId);
+    if (d?.data?.user) list = [d.data.user, ...list];
+  }
+  const more = (res?.data?.pagination?.total || 0) > 100 ? '<option value="" disabled>Showing the 100 newest users</option>' : '';
+  sel.innerHTML = '<option value="">Select a user...</option>' +
+    list.map(u => `<option value="${u._id || u.id}" ${String(u._id || u.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(u.fullName)} — ${escapeHtml(u.businessName)}</option>`).join('') + more;
+}
+
+function selectNotifType(type, el, selectedId) {
   notifType = type;
   document.querySelectorAll('.notif-type-btn').forEach(b => b.classList.remove('selected'));
   if (el) el.classList.add('selected');
@@ -740,13 +714,7 @@ function selectNotifType(type, el) {
   if (targetGroup) targetGroup.style.display = type === 'targeted' ? 'block' : 'none';
 
   // Populate user select
-  if (type === 'targeted') {
-    const sel = document.getElementById('notifTargetUser');
-    if (sel) {
-      sel.innerHTML = '<option value="">Select a user...</option>' +
-        _users.map(u => `<option value="${u._id || u.id}">${escapeHtml(u.fullName)} — ${escapeHtml(u.businessName)}</option>`).join('');
-    }
-  }
+  if (type === 'targeted') fillNotifUserSelect(selectedId);
 }
 
 function updateCharCount() {
@@ -808,7 +776,7 @@ function renderNotifHistory() {
 
   el.innerHTML = notifs.map(n => {
     const priorityColors = { normal: 'var(--ink-soft)', info: 'var(--blue)', warning: 'var(--gold)', urgent: 'var(--red)' };
-    const target = n.targetUserId ? (escapeHtml(_users.find(u => (u._id || u.id) === n.targetUserId)?.fullName) || 'Unknown') : 'All Users';
+    const target = n.targetUserId ? (escapeHtml(typeof n.targetUserId === 'object' ? n.targetUserId.fullName : '') || 'Unknown') : 'All Users';
     const replies = Array.isArray(n.replies) ? n.replies : [];
     const notifId = n._id || n.id;
 
@@ -818,7 +786,7 @@ function renderNotifHistory() {
         <div style="font-size:13px;font-weight:600;color:var(--ink);">${escapeHtml(n.title)}</div>
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="pill ${n.type}">${n.type}</span>
-          <button onclick="deleteNotification('${notifId}')" title="Delete this notification"
+          <button data-delete-notif="${notifId}" title="Delete this notification"
             style="background:none;border:none;color:var(--ink-soft);cursor:pointer;padding:2px;">
             <i class="fa-solid fa-xmark"></i>
           </button>
@@ -880,19 +848,11 @@ function openNotifModal(userId) {
 }
 
 function notifyUser(userId) {
-  const user = getUsers().find(u => (u._id || u.id) === userId);
-  if (!user) return;
   closeUserDetail();
   showPage('notifications');
 
   const buttons = document.querySelectorAll('.notif-type-btn');
-  if (buttons[1]) selectNotifType('targeted', buttons[1]);
-
-  const sel = document.getElementById('notifTargetUser');
-  if (sel) {
-    sel.innerHTML = '<option value="">Select a user...</option>' +
-      getUsers().map(u => `<option value="${u._id || u.id}" ${(u._id || u.id) === userId ? 'selected' : ''}>${escapeHtml(u.fullName)} — ${escapeHtml(u.businessName)}</option>`).join('');
-  }
+  if (buttons[1]) selectNotifType('targeted', buttons[1], userId);
 
   const titleEl = document.getElementById('notifTitle');
   if (titleEl) titleEl.focus();
@@ -917,8 +877,8 @@ async function sendModalNotification() {
   if (!title || !message) { toast('Fill in all fields', 'error'); return; }
 
   const userId = currentDetailUserId;
-  const user = getUsers().find(u => (u._id || u.id) === userId);
-  if (!user) return;
+  if (!userId) return;
+  const user = knownUser(userId) || { fullName: 'the user' };
 
   const res = await Admin.notify({
     type: 'targeted',
@@ -960,7 +920,7 @@ function logItemHTML(item) {
       <div class="log-time">${fmtTime(item.time)}</div>
     </div>
     ${item.id ? `
-    <button class="log-delete-btn" title="Delete this entry" onclick="deleteActivityItem('${item.id}')">
+    <button class="log-delete-btn" title="Delete this entry" data-delete-activity="${item.id}">
       <i class="fa-solid fa-xmark"></i>
     </button>` : ''}
   </div>`;
@@ -1026,43 +986,34 @@ async function deleteActivityItem(id) {
 // ═══════════════════════════════════════════════════════
 // ALL TRANSACTIONS (ADMIN VIEW)
 // ═══════════════════════════════════════════════════════
-function renderAdminTxTable() {
-  const users = _users;
-  let txs = _txs.slice();
+function adminTxFilters() {
+  const val = id => document.getElementById(id)?.value || '';
+  const f = { type: val('filterTxType'), paymentMethod: val('filterTxMethod'), from: val('filterTxFrom'), to: val('filterTxTo'), search: val('searchTx').trim() };
+  return Object.fromEntries(Object.entries(f).filter(([, v]) => v));
+}
 
-  const type = document.getElementById('filterTxType').value;
-  const method = document.getElementById('filterTxMethod').value;
-  const search = document.getElementById('searchTx').value.toLowerCase();
-  const from = document.getElementById('filterTxFrom').value;
-  const to = document.getElementById('filterTxTo').value;
-
-  if (type) txs = txs.filter(t => t.type === type);
-  if (method) txs = txs.filter(t => (t.paymentMethod || t.method) === method);
-  if (from) txs = txs.filter(t => String(t.date).slice(0, 10) >= from);
-  if (to) txs = txs.filter(t => String(t.date).slice(0, 10) <= to);
-  if (search) {
-    txs = txs.filter(t => {
-      const u = txOwner(t);
-      return (u?.fullName || '').toLowerCase().includes(search) ||
-        (t.description || t.desc || '').toLowerCase().includes(search) ||
-        (u?.businessName || '').toLowerCase().includes(search);
-    });
-  }
-
-  txs.sort((a, b) => new Date(b.date) - new Date(a.date));
-
-  const total = txs.length;
-  const totalPages = Math.ceil(total / PAGE_SIZE);
-  const paged = txs.slice((txPage - 1) * PAGE_SIZE, txPage * PAGE_SIZE);
+// Filters, search and paging are done by the server, one page at a time
+async function renderAdminTxTable() {
   const tbody = document.getElementById('adminTxBody');
+  if (!tbody) return;
+  const seq = ++_txSeq;
 
-  if (paged.length === 0) {
+  const res = await Admin.transactions({ ...adminTxFilters(), page: txPage, limit: PAGE_SIZE });
+  if (seq !== _txSeq) return;
+  if (!res?.success) { toast(res?.message || 'Could not load transactions', 'error'); return; }
+
+  _txs = res.data.transactions;
+  _txTotal = res.data.pagination.total;
+  const totalPages = res.data.pagination.totalPages;
+  if (txPage > totalPages && totalPages > 0) { txPage = totalPages; return renderAdminTxTable(); }
+
+  if (_txs.length === 0) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><i class="fa-solid fa-receipt"></i><p>No transactions found.</p></div></td></tr>`;
-    renderPagination('txPagination', txPage, totalPages, (p) => { txPage = p; renderAdminTxTable(); });
+    renderPagination('txPagination', txPage, totalPages, (p) => { txPage = p; renderAdminTxTable(); }, _txTotal);
     return;
   }
 
-  tbody.innerHTML = paged.map(t => {
+  tbody.innerHTML = _txs.map(t => {
     const u = txOwner(t);
     return `
     <tr>
@@ -1083,27 +1034,44 @@ function renderAdminTxTable() {
     </tr>`;
   }).join('');
 
-  renderPagination('txPagination', txPage, totalPages, (p) => { txPage = p; renderAdminTxTable(); });
+  renderPagination('txPagination', txPage, totalPages, (p) => { txPage = p; renderAdminTxTable(); }, _txTotal);
 }
 
-function exportTxCSV() {
-  const users = _users;
-  const txs = _txs;
-  if (txs.length === 0) { toast('No transactions to export', 'error'); return; }
+// One CSV cell: quoted, and neutralised if a spreadsheet could read it as a formula
+function csvCell(v) {
+  let t = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return '"' + t.replace(/"/g, '""') + '"';
+}
+
+// Exports everything that matches the filters, fetched a page at a time (up to 20,000 rows)
+async function exportTxCSV() {
+  const filters = adminTxFilters();
+  const rows = [];
+  let truncated = false;
+
+  for (let page = 1; page <= 200; page++) {
+    const res = await Admin.transactions({ ...filters, page, limit: 100 });
+    if (!res?.success) { toast(res?.message || 'Export failed', 'error'); return; }
+    rows.push(...res.data.transactions);
+    if (page >= res.data.pagination.totalPages) break;
+    if (page === 200) truncated = true;
+  }
+  if (rows.length === 0) { toast('No transactions to export', 'error'); return; }
 
   const headers = ['Date', 'User', 'Business', 'Type', 'Category', 'Method', 'Amount', 'Description'];
-  const rows = txs.map(t => {
+  const lines = rows.map(t => {
     const u = txOwner(t);
-    return [String(t.date).slice(0, 10), u?.fullName || '', u?.businessName || '', t.type, t.category || '', t.paymentMethod || t.method || '', t.amount, (t.description || t.desc || '').replace(/,/g, ';')];
+    return [String(t.date).slice(0, 10), u?.fullName || '', u?.businessName || '', t.type, t.category || '', t.paymentMethod || t.method || '', t.amount, t.description || t.desc || ''];
   });
 
-  const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const csv = [headers, ...lines].map(r => r.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = 'admin-transactions-' + new Date().toISOString().split('T')[0] + '.csv'; a.click();
   URL.revokeObjectURL(url);
-  toast('CSV exported!', 'success');
+  toast(truncated ? 'CSV exported (first 20,000 rows)' : `CSV exported (${rows.length} rows)`, 'success');
 }
 
 // ═══════════════════════════════════════════════════════
@@ -1213,11 +1181,12 @@ async function renderMaintenance() {
   document.getElementById('storageSize').textContent = (stats.dbSizeKB || '—') + ' KB';
   document.getElementById('storageBar').style.width = Math.min(stats.dbUsagePct || 0, 100) + '%';
 
+  const counts = stats.counts || {};
   document.getElementById('recordCounts').innerHTML = [
-    ['Users', _users.length, 'fa-users', 'var(--blue)'],
-    ['Transactions', _txs.length, 'fa-receipt', 'var(--gold)'],
-    ['Notifications', _notifs.length, 'fa-bell', 'var(--primary)'],
-    ['Activity Logs', _activity.length, 'fa-list', 'var(--text-sec)'],
+    ['Users', counts.users ?? '—', 'fa-users', 'var(--blue)'],
+    ['Transactions', counts.transactions ?? '—', 'fa-receipt', 'var(--gold)'],
+    ['Notifications', counts.notifications ?? '—', 'fa-bell', 'var(--primary)'],
+    ['Activity Logs', counts.activityLogs ?? '—', 'fa-list', 'var(--text-sec)'],
   ].map(([label, count, icon, color]) => `
     <div style="display:flex;align-items:center;justify-content:space-between;">
       <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;">
@@ -1279,16 +1248,14 @@ async function clearAllTransactions() {
 }
 
 async function deleteAllUsers() {
-  if (!confirm('Delete ALL user accounts? (Admin account will remain)')) return;
-  try {
-    const users = getUsers();
-    await Promise.all(users.map(u => Admin.deleteUser(u._id || u.id).catch(() => null)));
-    toast('All users deleted', 'info');
+  if (!confirm('Delete ALL user accounts and all of their data? (Admin accounts will remain)')) return;
+  const res = await Admin.deleteAllUsers();
+  if (res?.success) {
+    toast(`${res.data?.deleted ?? 'All'} users deleted`, 'info');
     await refreshAllData();
     renderMaintenance();
-    renderOverview();
-  } catch (e) {
-    toast('Failed to delete all users', 'error');
+  } else {
+    toast(res?.message || 'Failed to delete all users', 'error');
   }
 }
 
@@ -1296,28 +1263,23 @@ async function nuclearReset() {
   const input = prompt('This wipes EVERYTHING. Type "RESET" to confirm:');
   if (input !== 'RESET') { toast('Reset cancelled', 'info'); return; }
 
-  try {
-    const users = getUsers();
-    await Promise.all([
-      Admin.clearTransactions(),
-      ...users.map(u => Admin.deleteUser(u._id || u.id).catch(() => null))
-    ]);
-    await Admin.clearNotifications();
-    await Admin.clearActivity(); // do this last — it also wipes the log of everything above
-
-    toast('Platform reset complete', 'info');
-    await refreshAllData();
-    renderOverview();
-    renderMaintenance();
-  } catch (e) {
-    toast('Reset failed partway through — check the data carefully', 'error');
+  const steps = [Admin.clearTransactions, Admin.deleteAllUsers, Admin.clearNotifications];
+  for (const step of steps) {
+    const r = await step();
+    if (!r?.success) { toast('Reset stopped partway: ' + (r?.message || 'a step failed') + '. Check the data carefully.', 'error'); return; }
   }
+  await Admin.clearActivity(); // do this last: it also wipes the log of everything above
+
+  toast('Platform reset complete', 'info');
+  await refreshAllData();
+  renderOverview();
+  renderMaintenance();
 }
 
 // ═══════════════════════════════════════════════════════
 // PAGINATION
 // ═══════════════════════════════════════════════════════
-function renderPagination(containerId, currentPage, totalPages, onPageChange) {
+function renderPagination(containerId, currentPage, totalPages, onPageChange, totalItems) {
   const el = document.getElementById(containerId);
   if (!el) return;
 
@@ -1336,7 +1298,7 @@ function renderPagination(containerId, currentPage, totalPages, onPageChange) {
   }
 
   el.innerHTML = `
-    <span>Page ${currentPage} of ${totalPages}</span>
+    <span>Page ${currentPage} of ${totalPages}${totalItems !== undefined ? ' · ' + totalItems + ' total' : ''}</span>
     <div class="page-btns">
       <button class="page-btn" data-page="${Math.max(1, currentPage - 1)}" ${currentPage === 1 ? 'disabled' : ''}>
         <i class="fa-solid fa-chevron-left"></i>

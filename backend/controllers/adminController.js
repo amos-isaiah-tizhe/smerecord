@@ -21,6 +21,20 @@ const ActivityLog = require('../models/ActivityLog');
 const PlatformSettings = require('../models/PlatformSettings');
 const jwt = require('jsonwebtoken');
 const { generateSecureToken, successResponse, errorResponse, escapeRegex } = require('../utils/helpers');
+
+// Admin lists are always paged on the server. These keep page sizes sane.
+const pageParams = (q, defLimit = 20) => ({
+  page:  Math.max(parseInt(q.page) || 1, 1),
+  limit: Math.min(Math.max(parseInt(q.limit) || defLimit, 1), 100),
+});
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// The last n calendar months (UTC), oldest first, including the current one
+const lastMonths = (n, now = new Date()) => Array.from({ length: n }, (_, i) => {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (n - 1 - i), 1));
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, label: MONTH_NAMES[d.getUTCMonth()] };
+});
 const mongoose = require('mongoose');
 
 // ──────────────────────────────────────────────────────
@@ -165,17 +179,16 @@ const updateAdminProfile = async (req, res) => {
  */
 const getAllUsers = async (req, res) => {
   try {
-    const {
-      status, search, page = 1, limit = 20,
-      sortBy = 'createdAt', sortOrder = 'desc'
-    } = req.query;
+    const { status, search, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+    const { page, limit } = pageParams(req.query);
 
     const filter = {};
     if (status === 'suspended') filter.isSuspended = true;
     if (status === 'active') filter.isSuspended = { $ne: true };
+    if (status === 'unverified') filter.isVerified = { $ne: true };
 
     if (search) {
-      const safeSearch = escapeRegex(search);
+      const safeSearch = escapeRegex(String(search).slice(0, 100));
       filter.$or = [
         { fullName: { $regex: safeSearch, $options: 'i' } },
         { email: { $regex: safeSearch, $options: 'i' } },
@@ -183,11 +196,11 @@ const getAllUsers = async (req, res) => {
       ];
     }
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const sort = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
+    const allowedSort = ['createdAt', 'fullName', 'businessName', 'email'];
+    const sort = { [allowedSort.includes(sortBy) ? sortBy : 'createdAt']: sortOrder === 'asc' ? 1 : -1 };
 
     const [users, total] = await Promise.all([
-      User.find(filter).sort(sort).skip(skip).limit(parseInt(limit)),
+      User.find(filter).sort(sort).skip((page - 1) * limit).limit(limit),
       User.countDocuments(filter)
     ]);
 
@@ -208,11 +221,7 @@ const getAllUsers = async (req, res) => {
 
     return successResponse(res, {
       users: enriched,
-      pagination: {
-        total, page: parseInt(page),
-        limit: parseInt(limit),
-        totalPages: Math.ceil(total / parseInt(limit))
-      }
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit) }
     });
   } catch (error) {
     return errorResponse(res, error.message, 500);
@@ -589,20 +598,21 @@ const getOverviewStats = async (req, res) => {
 
     const [
       totalUsers, activeUsers, suspendedUsers,
-      newThisMonth,
+      newThisMonth, unverifiedUsers,
       totalTxs, totalIncome, totalExpense
     ] = await Promise.all([
       User.countDocuments(),
       User.countDocuments({ isSuspended: { $ne: true } }),
       User.countDocuments({ isSuspended: true }),
       User.countDocuments({ createdAt: { $gte: monthStart } }),
+      User.countDocuments({ isVerified: { $ne: true } }),
       Transaction.countDocuments({ isDeleted: false }),
       Transaction.aggregate([{ $match: { type: 'income', isDeleted: false } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
       Transaction.aggregate([{ $match: { type: 'expense', isDeleted: false } }, { $group: { _id: null, total: { $sum: '$amount' } } }])
     ]);
 
     return successResponse(res, {
-      users: { total: totalUsers, active: activeUsers, suspended: suspendedUsers, newThisMonth },
+      users: { total: totalUsers, active: activeUsers, suspended: suspendedUsers, newThisMonth, unverified: unverifiedUsers },
       transactions: {
         total: totalTxs,
         totalIncome: totalIncome[0]?.total || 0,
@@ -620,29 +630,21 @@ const getOverviewStats = async (req, res) => {
  */
 const getRegistrationTrend = async (req, res) => {
   try {
-    // Last 12 months
-    const since = new Date();
-    since.setMonth(since.getMonth() - 11);
-    since.setDate(1);
+    const n = Math.min(Math.max(parseInt(req.query.months) || 6, 1), 12);
+    const months = lastMonths(n);
+    const since = new Date(Date.UTC(months[0].year, months[0].month - 1, 1));
 
     const result = await User.aggregate([
       { $match: { createdAt: { $gte: since } } },
-      {
-        $group: {
-          _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
-          count: { $sum: 1 }
-        }
-      },
-      { $sort: { '_id.year': 1, '_id.month': 1 } }
+      { $group: { _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } }, count: { $sum: 1 } } }
     ]);
+    const found = {};
+    result.forEach(r => { found[`${r._id.year}-${r._id.month}`] = r.count; });
 
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const formatted = result.map(r => ({
-      label: months[r._id.month - 1] + ' ' + r._id.year,
-      count: r.count
-    }));
-
-    return successResponse(res, { registrations: formatted });
+    // Every month is listed, even months with no sign-ups, so the chart has no gaps
+    return successResponse(res, {
+      registrations: months.map(m => ({ year: m.year, month: m.month, label: `${m.label} ${m.year}`, short: m.label, count: found[`${m.year}-${m.month}`] || 0 }))
+    });
   } catch (error) {
     return errorResponse(res, error.message, 500);
   }
@@ -654,7 +656,8 @@ const getRegistrationTrend = async (req, res) => {
  */
 const getTransactionAnalytics = async (req, res) => {
   try {
-    const since = new Date(); since.setMonth(since.getMonth() - 5); since.setDate(1);
+    const months = lastMonths(6);
+    const since = new Date(Date.UTC(months[0].year, months[0].month - 1, 1));
 
     const result = await Transaction.aggregate([
       { $match: { isDeleted: false, date: { $gte: since } } },
@@ -664,9 +667,19 @@ const getTransactionAnalytics = async (req, res) => {
           total: { $sum: '$amount' },
           count: { $sum: 1 }
         }
-      },
-      { $sort: { '_id.year': 1, '_id.month': 1 } }
+      }
     ]);
+
+    const byKey = {};
+    result.forEach(r => { byKey[`${r._id.year}-${r._id.month}-${r._id.type}`] = r; });
+    const monthsOut = months.map(m => {
+      const inc = byKey[`${m.year}-${m.month}-income`], exp = byKey[`${m.year}-${m.month}-expense`];
+      return {
+        year: m.year, month: m.month, label: m.label,
+        income: inc ? inc.total : 0, expense: exp ? exp.total : 0,
+        count: (inc ? inc.count : 0) + (exp ? exp.count : 0)
+      };
+    });
 
     // Payment method breakdown
     const methodBreakdown = await Transaction.aggregate([
@@ -683,11 +696,7 @@ const getTransactionAnalytics = async (req, res) => {
       { $limit: 8 }
     ]);
 
-    return successResponse(res, {
-      monthly: result,
-      methodBreakdown,
-      topCategories
-    });
+    return successResponse(res, { months: monthsOut, monthly: result, methodBreakdown, topCategories });
   } catch (error) {
     return errorResponse(res, error.message, 500);
   }
@@ -973,7 +982,8 @@ const deleteAdmin = async (req, res) => {
  */
 const getAllTransactions = async (req, res) => {
   try {
-    const { type, paymentMethod, from, to, search, page = 1, limit = 30 } = req.query;
+    const { type, paymentMethod, from, to, search } = req.query;
+    const { page, limit } = pageParams(req.query, 30);
 
     const filter = { isDeleted: false };
     if (type) filter.type = type;
@@ -982,37 +992,59 @@ const getAllTransactions = async (req, res) => {
       filter.date = {};
       if (from) filter.date.$gte = new Date(from);
       if (to) filter.date.$lte = new Date(to);
+      if ([filter.date.$gte, filter.date.$lte].some(d => d && isNaN(d.getTime()))) {
+        return errorResponse(res, 'Invalid date', 400);
+      }
     }
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-
-    let txs = await Transaction.find(filter)
-      .sort({ date: -1 })
-      .skip(skip)
-      .limit(parseInt(limit))
-      .populate('userId', 'fullName businessName email');
-
-    const total = await Transaction.countDocuments(filter);
-
+    // Search covers the description, the category and the owner's name, business or email
     if (search) {
-      const q = search.toLowerCase();
-      txs = txs.filter(t =>
-        (t.userId?.fullName || '').toLowerCase().includes(q) ||
-        (t.userId?.businessName || '').toLowerCase().includes(q) ||
-        (t.description || '').toLowerCase().includes(q)
-      );
+      const rx = { $regex: escapeRegex(String(search).slice(0, 100)), $options: 'i' };
+      const owners = await User.find({ $or: [{ fullName: rx }, { businessName: rx }, { email: rx }] })
+        .select('_id').limit(500).lean();
+      filter.$or = [{ description: rx }, { category: rx }, { userId: { $in: owners.map(o => o._id) } }];
     }
+
+    const [transactions, total] = await Promise.all([
+      Transaction.find(filter)
+        .sort({ date: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate('userId', 'fullName businessName email')
+        .lean(),
+      Transaction.countDocuments(filter)
+    ]);
 
     return successResponse(res, {
-      transactions: txs,
-      pagination: { total, page: parseInt(page), limit: parseInt(limit), totalPages: Math.ceil(total / parseInt(limit)) }
+      transactions,
+      pagination: { total, page, limit, totalPages: Math.ceil(total / limit) }
     });
   } catch (error) {
     return errorResponse(res, error.message, 500);
   }
 };
 
+// DELETE /api/admin/maintenance/users  (superadmin)  removes every user account and all of their data
+const deleteAllUsers = async (req, res) => {
+  try {
+    const ids = (await User.find().select('_id').lean()).map(u => u._id);
+    const [, , , , users] = await Promise.all([
+      Transaction.deleteMany({ userId: { $in: ids } }),
+      RecordBook.deleteMany({ userId: { $in: ids } }),
+      Category.deleteMany({ userId: { $in: ids } }),
+      Notification.deleteMany({ targetUserId: { $in: ids } }),
+      User.deleteMany({ _id: { $in: ids } })
+    ]);
+    await writeLog(req.admin, 'delete', 'user', `${req.admin.name} deleted all ${users.deletedCount} user accounts`);
+    return successResponse(res, { deleted: users.deletedCount }, 'All users deleted');
+  } catch (error) {
+    return errorResponse(res, error.message, 500);
+  }
+};
+
 module.exports = {
+  lastMonths, deleteAllUsers,
+
   // Auth
   adminLogin, getAdminProfile, updateAdminProfile,
 

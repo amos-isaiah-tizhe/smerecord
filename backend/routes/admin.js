@@ -68,7 +68,7 @@ const {
   getRegistrationTrend, getTransactionAnalytics,
   getActivityLog, clearActivityLog, deleteActivityLogItem,
   getSettings, updateSettings,
-  getMaintenanceStats, clearAllTransactions, exportPlatformData,
+  getMaintenanceStats, clearAllTransactions, deleteAllUsers, exportPlatformData,
   listAdmins, createAdmin, deleteAdmin,
   getAllTransactions
 } = require('../controllers/adminController');
@@ -152,6 +152,7 @@ router.put ('/settings', requireRole('superadmin'), updateSettings);
 router.get   ('/maintenance/stats',        getMaintenanceStats);
 router.get   ('/maintenance/export',       requireRole('superadmin'), exportPlatformData);
 router.delete('/maintenance/transactions', requireRole('superadmin'), clearAllTransactions);
+router.delete('/maintenance/users',        requireRole('superadmin'), deleteAllUsers);
 
 // ═══════════════════════════════════════════
 // ADMIN MANAGEMENT (superadmin only)
