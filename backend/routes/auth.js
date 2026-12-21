@@ -35,7 +35,7 @@ router.post('/register',
     body('email').isEmail().withMessage('Valid email is required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters')
   ],
-  verifyTurnstile,
+  verifyTurnstile('register'),
   validate,
   register
 );
@@ -46,7 +46,7 @@ router.post('/login',
     body('businessName').notEmpty().withMessage('Business name is required'),
     body('password').notEmpty().withMessage('Password is required')
   ],
-  verifyTurnstile,
+  verifyTurnstile('login'),
   validate,
   login
 );
@@ -64,7 +64,7 @@ router.get('/verify-email/:token', verifyEmail);
 // POST /api/auth/forgot-password
 router.post('/forgot-password',
   [body('email').isEmail().withMessage('Valid email is required')],
-  verifyTurnstile,
+  verifyTurnstile('forgot'),
   validate,
   forgotPassword
 );

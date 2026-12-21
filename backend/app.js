@@ -15,6 +15,14 @@ const os      = require('os');
 if (cluster.isPrimary) {
   require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 
+  const siteKey = (process.env.TURNSTILE_SITE_KEY || '').trim();
+  console.log(siteKey
+    ? `🔑 Turnstile site key comes from the environment: ${siteKey.slice(0, 10)}…${siteKey.slice(-4)}`
+    : '🔑 Turnstile site key comes from the HTML pages (TURNSTILE_SITE_KEY is not set)');
+  if (process.env.NODE_ENV === 'production' && !process.env.TURNSTILE_HOSTNAMES) {
+    console.warn('⚠️  TURNSTILE_HOSTNAMES is not set: bot-check tokens are not checked against your website name.');
+  }
+
   const provider = require('./utils/mailer').getProvider();
   if (provider === 'none' && process.env.NODE_ENV === 'production') {
     console.warn('⚠️  No email provider configured: verification and reset emails cannot be sent.');
@@ -188,6 +196,7 @@ app.get('/health', (_req, res) => res.json({ ok: true, ts: Date.now() }));
 // and frontend/api.js can hit "/api" relatively.
 {
   const fp = path.join(__dirname, '../frontend');
+  app.use(require('./middleware/siteKeyPages')(fp));
   app.use(require('./middleware/staticFiles')(fp));
   // SPA fallback — skip /api and /health so API 404s stay JSON
   app.get(/^(?!\/api|\/health).*$/, (_req, res) =>
