@@ -1,5 +1,0 @@
-{
-  "watch": ["app.js", "routes", "config", "models", "controllers", "middleware", "utils"],
-  "ext": "js json",
-  "ignore": ["node_modules", "scripts/seed.js"]
-}

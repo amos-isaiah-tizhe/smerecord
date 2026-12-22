@@ -1,20 +1,18 @@
 'use strict';
 
-// ── CLUSTER — use all available CPU cores ────────────────────────────────────
-// Node.js is single-threaded. Without clustering, one slow bcrypt hash or
-// MongoDB query can block everyone else. Clustering forks one worker per CPU
-// core so requests run in parallel.
-//
-// On Render's free plan you get a shared vCPU so this mainly helps locally
-// and on any paid plan with dedicated CPUs. It's harmless on single-core
-// machines (just runs as one process — same as before).
+// ── PROCESSES ────────────────────────────────────────────────────────────────
+// The server runs as ONE process by default. That is what a small hosting plan wants:
+// every extra process uses its own memory, and the in-memory rate limits would be counted
+// separately by each one. If you move to a plan with several dedicated CPU cores, set
+// WORKERS=2 (or more) and the server starts that many worker processes.
 // ─────────────────────────────────────────────────────────────────────────────
 const cluster = require('cluster');
-const os      = require('os');
 
-if (cluster.isPrimary) {
-  require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+const WORKERS = Math.max(1, parseInt(process.env.WORKERS, 10) || 1);
 
+// Start-up messages (printed once, by whichever process starts first)
+const logStartup = () => {
   const siteKey = (process.env.TURNSTILE_SITE_KEY || '').trim();
   console.log(siteKey
     ? `🔑 Turnstile site key comes from the environment: ${siteKey.slice(0, 10)}…${siteKey.slice(-4)}`
@@ -29,12 +27,13 @@ if (cluster.isPrimary) {
   } else {
     console.log(`📧 Email provider: ${provider}`);
   }
+};
 
-  const cpuCount = os.cpus().length;
-  console.log(`\n🔀 Starting ${cpuCount} worker${cpuCount > 1 ? 's' : ''} (${cpuCount} CPU core${cpuCount > 1 ? 's' : ''} available)`);
+if (WORKERS > 1 && cluster.isPrimary) {
+  logStartup();
+  console.log(`\n🔀 Starting ${WORKERS} worker processes (WORKERS=${WORKERS})`);
 
-  // Fork one worker per CPU core
-  for (let i = 0; i < cpuCount; i++) {
+  for (let i = 0; i < WORKERS; i++) {
     cluster.fork();
   }
 
@@ -61,8 +60,8 @@ if (cluster.isPrimary) {
   });
 
 } else {
-  // ── WORKER PROCESS — runs the actual Express app ──────────────────────────
-  require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+  // ── THE APP — runs in this process (or in each worker when WORKERS > 1) ───
+  if (!cluster.isWorker) logStartup();
 
 // Fail fast if required env vars are missing
 const required = ['MONGO_URI', 'JWT_SECRET', 'ADMIN_JWT_SECRET'];
@@ -260,4 +259,4 @@ const PORT = parseInt(process.env.PORT, 10) || 5000;
   process.on('SIGINT', () => stop('SIGINT'));
 })();
 
-} // end else (cluster worker)
+} // end else (the app)

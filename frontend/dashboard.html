@@ -443,13 +443,13 @@
               <input type="email" id="settingEmail" placeholder="Email address" />
             </div>
             <div class="form-group">
-              <label for="settingCurrency">Currency Symbol</label>
+              <label for="settingCurrency">Currency of the open record book</label>
               <select id="settingCurrency">
-                <option value="₦">₦ (Naira)</option>
-                <option value="$">$ (Dollar)</option>
-                <option value="€">€ (Euro)</option>
-                <option value="£">£ (Pound)</option>
-                <option value="GH₵">GH₵ (Cedi)</option>
+                <option value="NGN">₦ Nigerian Naira</option>
+                <option value="USD">$ US Dollar</option>
+                <option value="EUR">€ Euro</option>
+                <option value="GBP">£ British Pound</option>
+                <option value="GHS">GH₵ Ghana Cedi</option>
               </select>
             </div>
           </div>
@@ -648,6 +648,30 @@
         </div>
         <button class="btn-green" id="openingSaveBtn" data-action="saveOpening">
           <i class="fa-solid fa-check"></i> Save Opening Balances
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Clear all data (asks for the password) -->
+  <div class="modal-overlay" id="clearDataModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title">Clear All Data</span>
+        <button class="modal-close" data-action="closeModal" data-target="clearDataModal" aria-label="Close modal"><i
+            class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <p style="margin:0; font-size:13px; color:var(--text-sec);">
+          This permanently deletes <strong>all</strong> your transactions, categories and record books. A fresh default
+          book is created. <strong>This cannot be undone.</strong> Enter your password to confirm.
+        </p>
+        <div class="form-group">
+          <label for="clearDataPassword">Your password</label>
+          <input type="password" id="clearDataPassword" autocomplete="current-password" />
+        </div>
+        <button class="btn-green" id="clearDataBtn" style="background:var(--red);" data-action="confirmClearAllData">
+          <i class="fa-solid fa-trash"></i> Delete Everything
         </button>
       </div>
     </div>

@@ -6,7 +6,7 @@ let session = null;  // logged-in user
 let activeBookId = null;  // current record book
 let barChartInst = null;
 let pieChartInst = null;
-let currency = localStorage.getItem('sme_currency') || '₦';
+let currency = '₦';   // the symbol of the open record book (each book has its own currency)
 
 // Ensure Chart.js uses the device pixel ratio for sharp rendering
 try { if (window.Chart) Chart.defaults.devicePixelRatio = window.devicePixelRatio || 1; } catch (e) { /* ignore */ }
@@ -31,8 +31,23 @@ let _notificationActiveTab = 'all';
 const NOTIFICATION_STORAGE_PREFIX = 'sme_notifs_';
 
 // Format number as currency
-function fmt(num) {
-  return currency + Number(num || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 });
+const CURRENCY_SYMBOLS = { NGN: '₦', USD: '$', EUR: '€', GBP: '£', GHS: 'GH₵' };
+const symbolFor = code => CURRENCY_SYMBOLS[code] || '₦';
+
+// Pass a currency code to format in another book's currency (used on the Record Books page)
+function fmt(num, code) {
+  return (code ? symbolFor(code) : currency) + Number(num || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 });
+}
+
+// Every figure on screen uses the currency of the record book that is open
+function applyBookCurrency() {
+  const book = _books.find(b => String(b._id || b.id) === String(activeBookId));
+  const code = (book && book.currency) || 'NGN';
+  currency = symbolFor(code);
+  document.querySelectorAll('label[for=txAmount], label[for=txAmount2], label[for=editTxAmount]')
+    .forEach(l => { l.textContent = 'Amount (' + currency + ')'; });
+  const settingSel = document.getElementById('settingCurrency');
+  if (settingSel) settingSel.value = CURRENCY_SYMBOLS[code] ? code : 'NGN';
 }
 
 // Format date nicely
@@ -48,7 +63,6 @@ async function init() {
   session = await Auth.requireAuth();
   if (!session) return;
   session.userId = session._id || session.id;
-  currency = localStorage.getItem('sme_currency') || '₦';
 
   // Browsers sometimes fill the first text box before a password form with the saved login name.
   // Keep the search box read-only until the user clicks it, and only search what they typed themselves.
@@ -157,6 +171,7 @@ async function loadAllData() {
       activeBookId = _books[0]._id || _books[0].id;
     }
 
+    applyBookCurrency();
     refreshCategoryDropdowns();
     renderBookSwitcher();
     refreshDashboard();
@@ -450,6 +465,7 @@ async function onBookSwitch() {
   if (!sel) return;
   activeBookId = sel.value;
   if (!activeBookId) return;
+  applyBookCurrency();
   refreshDashboard();
   renderTransactionsPage();
   renderCategoriesPage();
@@ -474,15 +490,15 @@ function renderBooksPage() {
       <div class="book-meta">Created ${fmtDate(b.createdAt)}</div>
       <div class="book-stats">
         <div class="book-stat">
-          <div class="book-stat-val" style="color:var(--primary)">${fmt(income)}</div>
+          <div class="book-stat-val" style="color:var(--primary)">${fmt(income, b.currency)}</div>
           <div class="book-stat-lbl">Income</div>
         </div>
         <div class="book-stat">
-          <div class="book-stat-val" style="color:var(--red)">${fmt(expense)}</div>
+          <div class="book-stat-val" style="color:var(--red)">${fmt(expense, b.currency)}</div>
           <div class="book-stat-lbl">Expenses</div>
         </div>
         <div class="book-stat">
-          <div class="book-stat-val">${fmt(opening + income - expense)}</div>
+          <div class="book-stat-val">${fmt(opening + income - expense, b.currency)}</div>
           <div class="book-stat-lbl">Balance</div>
         </div>
       </div>
@@ -530,6 +546,7 @@ async function switchBook(bookId) {
   activeBookId = bookId;
   const sel = document.getElementById('activeBookSelect');
   if (sel) sel.value = bookId;
+  applyBookCurrency();
   refreshDashboard();
   showPage('dashboard');
   toast('Record book switched', 'info');
@@ -539,6 +556,9 @@ function openBookModal() {
   const el_bookName = document.getElementById('bookName');
   if (el_bookName) el_bookName.value = '';
   ['bookOpeningCash', 'bookOpeningBank'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  const curSel = document.getElementById('bookCurrency');
+  const openBook = _books.find(b => String(b._id || b.id) === String(activeBookId));
+  if (curSel && openBook && CURRENCY_SYMBOLS[openBook.currency]) curSel.value = openBook.currency;   // new books start in the open book's currency
   openModal('bookModal');
 }
 
@@ -583,6 +603,7 @@ async function saveBook() {
 
     closeModal('bookModal');
 
+    applyBookCurrency();
     renderBookSwitcher();
 
 
@@ -1281,7 +1302,6 @@ async function saveSettings() {
   if (res?.success) {
     session.fullName = name; session.businessName = biz; session.email = email;
     setSession(session);
-    currency = cur; localStorage.setItem('sme_currency', cur);
 
     const el_sidebarName = document.getElementById('sidebarName');
     const el_sidebarBiz = document.getElementById('sidebarBiz');
@@ -1289,6 +1309,20 @@ async function saveSettings() {
     if (el_sidebarName) el_sidebarName.textContent = name;
     if (el_sidebarBiz) el_sidebarBiz.textContent = biz;
     if (el_userInitials) el_userInitials.textContent = name.charAt(0).toUpperCase();
+
+    // The currency belongs to the record book that is open, not to the account
+    const openBook = _books.find(b => String(b._id || b.id) === String(activeBookId));
+    if (openBook && openBook.currency !== cur) {
+      const cr = await Books.update(activeBookId, { currency: cur });
+      if (cr?.success) {
+        const bl = await Books.list();
+        _books = bl?.data?.books || _books;
+      } else {
+        toast(cr?.message || 'Could not change the currency', 'error');
+      }
+    }
+    applyBookCurrency();
+    renderBooksPage();
 
     toast('Settings saved!', 'success');
     refreshDashboard();
@@ -1339,25 +1373,32 @@ async function changePassword() {
   }
 }
 
-async function clearAllData() {
-  if (!confirm(
-    'This will permanently delete ALL your transactions, categories, and record books.\n\n' +
-    'A fresh default book will be created for you.\n\n' +
-    'This cannot be undone. Are you sure?'
-  )) return;
+function clearAllData() {
+  const pw = document.getElementById('clearDataPassword');
+  if (pw) pw.value = '';
+  openModal('clearDataModal');
+}
 
-  // Second confirmation — this is destructive
-  if (!confirm('Are you absolutely sure? This cannot be reversed.')) return;
+async function confirmClearAllData() {
+  const password = document.getElementById('clearDataPassword')?.value || '';
+  if (!password) { toast('Enter your password to confirm', 'error'); return; }
 
-  const res = await Auth.clearMyData();
+  const btn = document.getElementById('clearDataBtn');
+  btn.disabled = true;
+  const res = await Auth.clearMyData({ password });
+  btn.disabled = false;
 
   if (res?.success) {
+    closeModal('clearDataModal');
     toast('All data cleared. Starting fresh!', 'info');
-    // Reload the full dashboard so books/transactions/categories all reflect the reset
-    await refreshDashboard();
+    // Everything was replaced (new book, no categories), so reload it all
+    await loadAllData();
     renderTransactionsPage();
+    renderBooksPage();
+    renderCategoriesPage();
   } else {
     toast(res?.message || 'Failed to clear data', 'error');
+    document.getElementById('clearDataPassword').value = '';
   }
 }
 

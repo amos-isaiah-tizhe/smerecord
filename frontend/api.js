@@ -71,7 +71,7 @@ const api = {
   post: (path, body) => apiRequest('POST', path, body),
   put: (path, body) => apiRequest('PUT', path, body),
   patch: (path, body) => apiRequest('PATCH', path, body),
-  delete: (path) => apiRequest('DELETE', path),
+  delete: (path, body) => apiRequest('DELETE', path, body),
 };
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ const Auth = {
   me: () => api.get('/auth/me'),
   update: (d) => api.put('/auth/me', d),
   changePassword: (d) => api.put('/auth/me/password', d),
-  clearMyData: () => api.delete('/auth/me/data'),
+  clearMyData: (d) => api.delete('/auth/me/data', d),
 
   logout() {
     removeToken(); removeSession();

@@ -36,6 +36,14 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: TURNSTILE_HOSTNAMES
+        sync: false
       - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: TURNSTILE_SITE_KEY

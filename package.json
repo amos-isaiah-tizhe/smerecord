@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node backend/app.js",
     "dev": "nodemon backend/app.js",
-    "seed": "node backend/scripts/seed.js"
+    "seed": "node backend/scripts/seed.js",
+    "test": "node --test backend/tests/launch.test.js backend/tests/summary.test.js backend/tests/features.test.js backend/tests/admin.test.js backend/tests/turnstile.test.js"
   },
   "engines": {
     "node": ">=18.0.0"

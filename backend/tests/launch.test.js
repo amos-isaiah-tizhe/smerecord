@@ -208,3 +208,33 @@ test('pages and scripts are revalidated on every visit, images may be cached', a
     assert.match((await fetch(b + '/logo.png')).headers.get('cache-control'), /max-age=86400/);
   } finally { srv.close(); }
 });
+
+// ── Clear all data needs the password; a wrong current password must not sign the user out ──
+test('clear all data: wrong or missing password deletes nothing, right password clears and re-creates a book', async () => {
+  const Tx = require('../models/Transaction'), RB = require('../models/RecordBook'), Cat = require('../models/Category');
+  const saved = { find: User.findById, t: Tx.deleteMany, b: RB.deleteMany, c: Cat.deleteMany, create: RB.create };
+  const deleted = []; let created = null;
+  User.findById = () => ({ businessName: 'Shop', lean: async () => ({ _id: me }), select: async () => ({ comparePassword: async p => p === 'right-pass' }) });
+  Tx.deleteMany = async () => deleted.push('tx'); RB.deleteMany = async () => deleted.push('books'); Cat.deleteMany = async () => deleted.push('cats');
+  RB.create = async d => { created = d; return d; };
+  try {
+    let r = await call('DELETE', '/api/auth/me/data', { password: 'wrong' });
+    assert.strictEqual(r.status, 403); assert.strictEqual(r.code, 'WRONG_PASSWORD');
+    r = await call('DELETE', '/api/auth/me/data', {});
+    assert.strictEqual(r.status, 403);
+    assert.strictEqual(deleted.length, 0);                        // nothing touched
+
+    r = await call('DELETE', '/api/auth/me/data', { password: 'right-pass' });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(deleted.sort(), ['books', 'cats', 'tx']);
+    assert.match(created.name, /Main Book/);
+  } finally { User.findById = saved.find; Tx.deleteMany = saved.t; RB.deleteMany = saved.b; Cat.deleteMany = saved.c; RB.create = saved.create; }
+});
+
+test('a wrong current password when changing it is refused with 403, not 401 (401 signs the user out)', async () => {
+  const prev = User.findById;
+  User.findById = () => ({ lean: async () => ({ _id: me }), select: async () => ({ comparePassword: async () => false, save: async () => {} }) });
+  const r = await call('PUT', '/api/auth/me/password', { currentPassword: 'nope', newPassword: 'new-password-1' });
+  User.findById = prev;
+  assert.strictEqual(r.status, 403); assert.strictEqual(r.code, 'WRONG_PASSWORD');
+});

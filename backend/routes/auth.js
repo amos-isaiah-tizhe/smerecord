@@ -102,7 +102,8 @@ router.put('/me/password',
 
       const isMatch = await user.comparePassword(req.body.currentPassword);
       if (!isMatch) {
-        return res.status(401).json({ success: false, message: 'Current password is incorrect' });
+        // 403, not 401: a 401 makes the browser sign the user out
+        return res.status(403).json({ success: false, code: 'WRONG_PASSWORD', message: 'Current password is incorrect' });
       }
 
       // The pre-save hook in User.js hashes this automatically
@@ -118,9 +119,9 @@ router.put('/me/password',
   }
 );
 
-// DELETE /api/auth/me/data — clear all user data (transactions, books, categories)
-// Keeps the account itself. Re-creates a default record book so the user
-// isn't left with an empty dashboard.
+// DELETE /api/auth/me/data  { password } — clear all user data (transactions, books, categories)
+// Needs the account password. Keeps the account itself. Re-creates a default record book so the
+// user isn't left with an empty dashboard.
 router.delete('/me/data',
   protect,
   async (req, res) => {
@@ -129,6 +130,12 @@ router.delete('/me/data',
       const RecordBook  = require('../models/RecordBook');
       const Category    = require('../models/Category');
       const User        = require('../models/User');
+
+      const owner = await User.findById(req.user._id).select('+passwordHash');
+      const password = req.body && req.body.password;
+      if (!owner || !password || !(await owner.comparePassword(String(password)))) {
+        return res.status(403).json({ success: false, code: 'WRONG_PASSWORD', message: 'Incorrect password. Nothing was deleted.' });
+      }
 
       await Promise.all([
         Transaction.deleteMany({ userId: req.user._id }),
